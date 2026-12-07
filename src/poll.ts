@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { respond } from './agent.ts';
-import { processNext, type PollState } from './inbox.ts';
+import { enqueueBatch, processNext, type PollState } from './inbox.ts';
 import { isMentaConnected, MentaSignInRequired } from './menta.ts';
 import { lockWorker, readData, validateStorageKey, writeData } from './storage.ts';
 import { whatsapp, WhatsAppError } from './whatsapp.ts';
@@ -30,6 +30,12 @@ try {
   if (!await isMentaConnected()) throw new Error('Connect Menta with npm run setup before starting the poller.');
   const state: PollState = await readData<PollState>(stateFile) ?? { inbox: [], history: {} };
   const save = () => writeData(stateFile, state);
+  if (state.offset === undefined) {
+    // Keep the startup boundary even if the first request returns no cursor.
+    state.startedAt = Math.floor(Date.now() / 1000);
+    state.offset = 0;
+    await save();
+  }
   console.log('Listening for WhatsApp messages.');
   let delay = 0;
   while (!signal.aborted) {
@@ -39,13 +45,7 @@ try {
         nextPollAt = Date.now() + 4200;
         const batch = await client.updates(state.offset, signal);
         if (batch) {
-          if (state.agent && state.agent !== batch.agent) {
-            throw new Error('This data directory belongs to a different WhatsApp agent.');
-          }
-          state.agent = batch.agent;
-          state.offset = batch.offset;
-          state.inbox = batch.messages.filter(message => message.type !== 'reaction')
-            .map(message => ({ message, phase: 'new' }));
+          enqueueBatch(state, batch);
           await save();
         }
       } else {

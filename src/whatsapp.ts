@@ -19,6 +19,8 @@ const updatesSchema = z.object({
 
 export type InboundMessage = z.infer<typeof messageSchema>;
 
+export class WhatsAppRequestNotStarted extends Error {}
+
 export class WhatsAppError extends Error {
   readonly status: number;
   readonly apiCode: number | undefined;
@@ -40,6 +42,7 @@ export class WhatsAppError extends Error {
 
 export function whatsapp(key: string, fetcher = fetch) {
   async function request(path: string, signal: AbortSignal, body?: object) {
+    if (signal.aborted) throw new WhatsAppRequestNotStarted('WhatsApp request aborted before fetch');
     const response = await fetcher(api + path, {
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,

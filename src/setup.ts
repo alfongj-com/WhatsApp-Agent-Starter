@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import { beginMentaSignIn, isMentaConnected, setupOrigin } from './menta.ts';
 import { validateStorageKey, lockWorker } from './storage.ts';
@@ -8,6 +8,19 @@ validateStorageKey();
 type Flow = Awaited<ReturnType<typeof beginMentaSignIn>>;
 let pending: { flow: Flow; expiresAt: number } | undefined;
 let starting = false;
+const setupCode = randomBytes(16).toString('hex');
+
+async function isSetupAuthorized(request: import('node:http').IncomingMessage) {
+  if (request.headers['content-type'] !== 'application/x-www-form-urlencoded') return false;
+  let body = '';
+  for await (const chunk of request) {
+    body += String(chunk);
+    if (body.length > 256) return false;
+  }
+  const supplied = Buffer.from(new URLSearchParams(body).get('setup_code') ?? '');
+  const expected = Buffer.from(setupCode);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
 
 function display(response: ServerResponse, status: number, body: string) {
   response.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -25,7 +38,7 @@ function display(response: ServerResponse, status: number, body: string) {
 const origin = new URL(setupOrigin);
 const server = createServer(async (request, response) => {
   response.setHeader('Cache-Control', 'no-store');
-  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('Referrer-Policy', 'same-origin');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://menta.crossmint.com https://login.menta.crossmint.com");
   if (request.headers.host !== origin.host || !request.url?.startsWith('/')) {
@@ -48,13 +61,14 @@ const server = createServer(async (request, response) => {
         '<dt>AI Gateway API key</dt><dd>' + modelStatus + '</dd>' +
         '<dt>Menta</dt><dd>' + (connected ? 'Connected' : 'Sign-in required') + '</dd></dl>' +
         '<p>Set API keys in the server environment. Stop the poller before reconnecting Menta.</p>' +
-        '<form method="post" action="/oauth/start"><button>' +
+        '<form method="post" action="/oauth/start"><p><label>Setup code from your terminal ' +
+        '<input type="password" name="setup_code" autocomplete="off" required></label></p><button>' +
         (connected ? 'Reconnect Menta' : 'Connect Menta') + '</button></form>');
       return;
     }
     if (request.method === 'POST' && url.pathname === '/oauth/start') {
-      if (request.headers.origin !== setupOrigin) {
-        response.writeHead(403).end();
+      if (request.headers.origin !== setupOrigin || !await isSetupAuthorized(request)) {
+        display(response, 403, '<p>Enter the setup code from the terminal. <a href="/">Try again</a>.</p>');
         return;
       }
       if (starting) {
@@ -107,4 +121,7 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(Number(origin.port), origin.hostname, () => console.log('Open ' + setupOrigin));
+server.listen(Number(origin.port), origin.hostname, () => {
+  console.log('Open ' + setupOrigin);
+  console.log('Setup code: ' + setupCode);
+});

@@ -10,7 +10,7 @@ A text-first shopping assistant for a personal WhatsApp agent. It uses the Verce
 
 1. Install Node.js 24 or newer and run `npm ci`.
 2. Set the variables in [the environment template](.env.example) in your shell or a private `.env` file. Get the WhatsApp API key from your agent's chat info in WhatsApp and create a Vercel AI Gateway API key. Generate the storage key once with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and keep it across restarts.
-3. Run `npm run setup` and open http://127.0.0.1:4147 on the same machine. Connect your Menta account. Once the page shows **Connected**, you can close the setup process.
+3. Run `npm run setup` and open http://127.0.0.1:4147 on the same machine. Paste the temporary setup code printed in the terminal, then connect your Menta account. Once the page shows **Connected**, you can close the setup process.
 4. From the same directory and with the same environment, run `npm run poll` in a terminal or supervise it as a standalone process. Send a new text message in the chat with your personal WhatsApp agent.
 
 Try “Check the status of my recent Menta orders.” To start a checkout, send an item or a product link, the store, and your maximum total spend. Follow Menta’s secure approval links in the chat if checkout pauses. Send a follow-up text to check progress. Use Menta’s secure forms for card details, passwords, and verification codes.
