@@ -33,7 +33,7 @@ type State = {
   agent?: string;
   recipient?: InboundMessage;
   batch?: { offset: number; messages: InboundMessage[]; position: number };
-  handoff?: { session: string; page?: string; scanningEndedSession?: boolean };
+  handoff?: { session: string; page?: string; expiresAt?: number; finalScan?: 'ended' | 'expired' };
   agentId?: string;
   environmentId?: string;
   sessionId?: string;
@@ -45,7 +45,15 @@ type State = {
   lastInputEventId?: string;
   cursor?: { time: string; ids: string[] };
   lastRelayedEventId?: string;
-  outbox?: { eventId?: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
+  outbox?: {
+    eventId?: string;
+    quoteMessageId?: string;
+    chunks: string[];
+    position: number;
+    sending?: boolean;
+    failures?: number;
+    recoveryNoticeQueued?: boolean;
+  };
 };
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -53,6 +61,7 @@ const referenceFor = (id: string) => 'WhatsApp delivery reference: ' + id;
 const POLL_INTERVAL = 4200;
 const SEND_INTERVAL = 5200;
 const TYPING_INTERVAL = 20_000;
+const HANDOFF_GRACE = 2 * 60_000;
 const CYCLE_LENGTH = 10 * 60_000;
 const MAX_SUBREQUESTS = 44;
 const pollSignal = new AbortController().signal;
@@ -256,7 +265,7 @@ export class Bridge {
               continue;
             }
             const reference = referenceFor(message.id);
-            let unavailable = false;
+            let uncertain: 'ended' | 'expired' | undefined;
             // Claude can finish before the send or reconciliation returns.
             s.recipient = message;
             if (s.handoff) {
@@ -269,10 +278,13 @@ export class Bridge {
                 if (!s.sessionEnded) await pause(5000);
                 continue;
               }
-              unavailable = result === 'unavailable';
-              if (unavailable && s.outbox) continue;
+              if (result !== 'accepted') uncertain = result;
+              if (uncertain && s.outbox) {
+                await pause(1000);
+                continue;
+              }
             } else {
-              s.handoff = { session: s.sessionId! };
+              s.handoff = { session: s.sessionId!, expiresAt: Date.now() + HANDOFF_GRACE };
               await this.save();
               if (!canRun()) {
                 delete s.handoff;
@@ -295,11 +307,17 @@ export class Bridge {
             }
             s.batch.position++;
             delete s.handoff;
-            if (unavailable) {
-              s.outbox = { chunks: [
-                'The previous session ended before I could confirm your last request. If it involved a checkout, ask me to check its status before trying again.',
-              ], position: 0 };
-              await this.record('Unconfirmed Managed Agents input: the session ended before delivery could be confirmed.');
+            if (uncertain) {
+              const reason = uncertain === 'ended' ? 'the session ended' : 'the verification window expired';
+              const notice = uncertain === 'ended'
+                ? 'The previous session ended before I could confirm delivery of this request.'
+                : 'I couldn’t confirm that this request reached the assistant.';
+              s.outbox = {
+                quoteMessageId: message.id,
+                chunks: [notice + ' If it involved a checkout, ask me to check its status before trying again.'],
+                position: 0,
+              };
+              await this.record('Unconfirmed Managed Agents input: ' + reason + ' before delivery could be confirmed.');
             } else {
               s.running = !s.sessionEnded;
               s.lastHandoffAt = Date.now();
@@ -365,12 +383,15 @@ export class Bridge {
     }
   }
 
-  private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string): Promise<'accepted' | 'pending' | 'unavailable'> {
+  private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string): Promise<'accepted' | 'pending' | 'ended' | 'expired'> {
     const attempt = this.state.handoff!;
-    if (this.state.sessionEnded && !attempt.scanningEndedSession) {
-      // Earlier pages may predate acceptance. Read the ended session from the beginning.
+    attempt.expiresAt ??= Date.now() + HANDOFF_GRACE;
+    const expired = Date.now() >= attempt.expiresAt;
+    const finalScan = this.state.sessionEnded ? 'ended' : expired ? 'expired' : undefined;
+    if (finalScan && attempt.finalScan !== finalScan) {
+      // Earlier pages may predate acceptance. Check the full history again before giving up.
       delete attempt.page;
-      attempt.scanningEndedSession = true;
+      attempt.finalScan = finalScan;
     }
     // Queued inputs have no processed_at timestamp, so a time filter could hide them.
     let page;
@@ -378,9 +399,12 @@ export class Bridge {
       page = await claude.events(attempt.session, ['user.message'], undefined, attempt.page);
     } catch (error) {
       const status = anthropicStatus(error);
-      if (status !== 404 && status !== 410) throw error;
-      this.state.sessionEnded = true;
-      return 'unavailable';
+      if (status === 404 || status === 410) {
+        this.state.sessionEnded = true;
+        return 'ended';
+      }
+      if (expired && finalScan && !budgetEnded(error)) return finalScan;
+      throw error;
     }
     const accepted = page.data.find(event => event.type === 'user.message' &&
         event.content[0]?.type === 'text' && event.content[0].text === reference);
@@ -389,7 +413,7 @@ export class Bridge {
       return 'accepted';
     }
     attempt.page = page.next_page ?? undefined;
-    if (attempt.scanningEndedSession && !attempt.page) return 'unavailable';
+    if (finalScan && !attempt.page) return finalScan;
     await this.record('Unconfirmed Managed Agents input: waiting for the delivery reference in session history.');
     return 'pending';
   }
@@ -455,6 +479,7 @@ export class Bridge {
           }
           if (s.cursor && (event.processed_at! < s.cursor.time ||
               (event.processed_at === s.cursor.time && s.cursor.ids.includes(event.id)))) continue;
+          let chunks: string[] | undefined;
           if (event.type === 'agent.message' && s.recipient) {
             let text = event.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
             if (text.includes(mentaLinkMarker) && supportsMentaSetup(this.settings)) {
@@ -464,7 +489,7 @@ export class Bridge {
                 : 'Open your Cloudflare Worker’s home page and follow Connect Menta.';
               text = text.replaceAll(mentaLinkMarker, link);
             }
-            if (text) s.outbox = { eventId: event.id, chunks: splitWhatsAppText(text), position: 0 };
+            if (text) chunks = splitWhatsAppText(text);
           } else if (event.type === 'session.status_running') {
             s.running = true;
           } else if (event.type === 'session.status_idle' || event.type === 'session.status_terminated') {
@@ -474,13 +499,19 @@ export class Bridge {
               if (event.stop_reason.type === 'requires_action') {
                 await this.record('Managed Agents requires_action: check MCP tool permissions and the pending confirmation.');
               } else if (event.stop_reason.type === 'retries_exhausted' && s.recipient) {
-                s.outbox = { eventId: event.id, chunks: [
+                chunks = [
                   'I couldn’t finish processing one or more recent messages. If any involved a checkout, ask me to check its status before trying again.',
-                ], position: 0 };
+                ];
               }
             }
           } else if (event.type === 'session.error') {
             await this.record('Managed Agents session error: ' + event.error.type);
+          }
+          if (chunks) {
+            // The receive loop can queue a delivery notice while event history is being read.
+            while (s.outbox && canRun()) await this.sendChunk(wa, canRun);
+            if (!canRun()) return false;
+            s.outbox = { eventId: event.id, chunks, position: 0 };
           }
           if (event.processed_at) {
             if (s.cursor?.time === event.processed_at) s.cursor.ids.push(event.id);
@@ -511,6 +542,12 @@ export class Bridge {
       outbox.sending = false;
       outbox.position++;
       outbox.failures = 0;
+      if (!outbox.recoveryNoticeQueued) {
+        outbox.chunks.push(
+          'A reply may have been interrupted. If something is missing, ask me again. For checkout, ask me to check the order status before trying again.',
+        );
+        outbox.recoveryNoticeQueued = true;
+      }
       await this.record('WhatsApp reply delivery unknown after restart. That chunk was not replayed.');
     }
     if (outbox.position >= outbox.chunks.length) {
@@ -532,7 +569,7 @@ export class Bridge {
       return;
     }
     try {
-      await wa.send(s.recipient!.from, outbox.chunks[outbox.position], pollSignal);
+      await wa.send(s.recipient!.from, outbox.chunks[outbox.position], pollSignal, outbox.quoteMessageId);
       outbox.position++;
       outbox.failures = 0;
       await this.saveSendOutcome();

@@ -54,6 +54,8 @@ npm run deploy -- --secrets-file .dev.vars
 
 Remove the local secrets file after deployment. Use `npm run deploy` for subsequent releases. To deploy directly with `npx wrangler deploy`, open `/status` on the Worker once after deployment to enable links from WhatsApp. Keep the Worker name and Durable Object binding and migration in place to preserve the conversation.
 
+The Wrangler config applies Durable Object code updates immediately so the Worker can call new Durable Object methods as soon as it deploys. A redeploy can restart the active alarm. The bridge resumes with the stored WhatsApp offset and Claude session.
+
 ### Add or rotate secrets in Cloudflare
 
 1. Open **Workers & Pages** in the Cloudflare dashboard and select your Worker. [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages)
@@ -93,7 +95,9 @@ Open `GET /status` on the Worker’s URL to arm the poller immediately, then sen
 
 The offset advances after every text message in a WhatsApp batch has reached Claude or has a saved failure notice for the chat. The session ID persists through redeploys and changes when Claude terminates the session. The poll time records the start of the latest update request. The error field holds the most recently recorded error, even after recovery. The endpoint exposes operational metadata, so restrict access to it through Cloudflare if you need that metadata to be private.
 
-The bridge checks Claude history for the delivery reference if an input request has an uncertain outcome. It holds the batch while the session can still accept the input. If the session ends and acceptance remains uncertain, the bridge queues a notice for WhatsApp and continues in a new session. WhatsApp reply chunks that may have been accepted before an interruption are skipped to avoid sending duplicates. Check the chat if status reports uncertain reply delivery.
+The bridge checks Claude history for the delivery reference if an input request has an uncertain outcome. After a two-minute grace period or when the session ends, it makes one final pass through the history. If it still cannot confirm delivery, it queues a WhatsApp notice that quotes the affected message and continues with the remaining messages. It starts a new Claude session if the old one ended.
+
+On restart, the bridge skips any reply chunk that may already have been accepted and queues a WhatsApp notice after the remaining chunks. It queues at most one notice per reply.
 
 ### Verify a redeploy
 
