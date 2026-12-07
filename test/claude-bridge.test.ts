@@ -492,6 +492,7 @@ test('links Menta from a chat reply and waits for the latest input before switch
   const setup = new MentaSetup(storage, settings.ANTHROPIC_API_KEY, fetcher);
   const landing = await setup.handle(new Request(invite));
   assert.equal(landing.status, 200);
+  assert.ok(landing.headers.get('Content-Security-Policy')?.includes("form-action 'self' " + new URL(authorize).origin + ';'));
   assert.equal((await setup.handle(new Request(invite))).status, 200, 'link previews cannot use up the invite');
   const cookie = landing.headers.get('set-cookie')!.split(';')[0];
   assert.equal((await setup.handle(new Request(origin + '/menta/start', {

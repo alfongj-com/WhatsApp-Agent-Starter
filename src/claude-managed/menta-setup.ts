@@ -59,7 +59,8 @@ function page(title: string, content: string, status = 200, cookie?: string) {
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'unsafe-inline'",
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; " +
+      "form-action 'self' " + mentaResourceMetadata.origin + "; style-src 'unsafe-inline'",
   });
   if (cookie !== undefined) {
     headers.set('Set-Cookie', pairingCookie(cookie));
