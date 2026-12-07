@@ -9,17 +9,26 @@
   "scripts": {
     "setup": "node --env-file-if-exists=.env src/setup.ts",
     "poll": "node --env-file-if-exists=.env src/poll.ts",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
     "test": "node --test"
+  },
+  "cloudflare": {
+    "bindings": {
+      "WHATSAPP_API_KEY": { "description": "Personal WhatsApp agent key from WhatsApp → agent chat → Chat info → API key." },
+      "ANTHROPIC_API_KEY": { "description": "API key for a Claude Console workspace with Managed Agents access." }
+    }
   },
   "dependencies": {
     "@ai-sdk/mcp": "2.0.110",
+    "@anthropic-ai/sdk": "1.17.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "ai": "7.1.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
     "@types/node": "24.19.4",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "wrangler": "4.171.1"
   }
 }

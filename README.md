@@ -1,6 +1,11 @@
 # WhatsApp Agent Starter
 
-A shopping assistant for your personal WhatsApp agent. Ask about Menta orders or start a checkout from your WhatsApp chat.
+A starter for connecting a personal WhatsApp agent to an AI assistant.
+
+- **Cloudflare Worker + Claude Managed Agents** runs continuously and keeps the conversation across deploys. It supports an optional MCP server. [Cloudflare deployment guide](src/claude-managed/README.md)
+- **Vercel AI SDK + Menta** runs locally with an OAuth setup page and a standalone WhatsApp poller. [Local setup](#getting-started)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alfongj-com/WhatsApp-Agent-Starter)
 
 ## Table of Contents
 
@@ -12,7 +17,7 @@ A shopping assistant for your personal WhatsApp agent. Ask about Menta orders or
 
 ## About the Project
 
-A standalone Node.js process long-polls the WhatsApp Agent Platform and replies in the agent's chat. A small local setup page links your Menta account via OAuth.
+Both backends long-poll the WhatsApp Agent Platform and reply in your agent's chat. The Cloudflare guide covers hosted deployment, Worker secrets, custom domains, and the status endpoint. The rest of this guide covers running the Vercel AI SDK starter with Menta locally.
 
 ### Built With
 

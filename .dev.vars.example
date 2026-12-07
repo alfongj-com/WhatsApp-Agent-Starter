@@ -1,0 +1,3 @@
+# Save the two values as Worker secrets.
+WHATSAPP_API_KEY=
+ANTHROPIC_API_KEY=

@@ -3,3 +3,6 @@ node_modules/
 .env.*
 !.env.example
 .data/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
