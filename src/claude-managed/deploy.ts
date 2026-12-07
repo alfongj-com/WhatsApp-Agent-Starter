@@ -21,7 +21,8 @@ try {
     const records = ndjson.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     const targets: string[] = records.findLast(record => record.type === 'deploy')?.targets ?? [];
     const customDomain = targets.map(target => /^([a-z0-9.-]+) \(custom domain[^)]*\)/i.exec(target)?.[1]).find(Boolean);
-    const workersDomain = targets.find(target => /^[a-z0-9.-]+\.workers\.dev$/i.test(target));
+    const workersDomain = targets
+      .map(target => /^(?:https:\/\/)?([a-z0-9.-]+\.workers\.dev)\/?$/i.exec(target)?.[1]).find(Boolean);
     const hostname = customDomain ?? workersDomain;
     let ready = false;
     for (let attempt = 0; hostname && attempt < 6; attempt++) {
