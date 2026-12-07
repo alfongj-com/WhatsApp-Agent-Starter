@@ -35,6 +35,14 @@ export function supportsMentaSetup(config: CustomConfig) {
   return !config.AGENT_ID?.trim() && !config.VAULT_ID?.trim() && !config.MCP_SERVER_URL?.trim();
 }
 
+export async function recordSetupOrigin(storage: Pick<SetupStorage, 'get' | 'put'>, origin: string) {
+  const previous = await storage.get<string>(setupOriginKey);
+  if (previous === origin) return;
+  // A later health check on workers.dev should not undo a custom domain migration.
+  if (origin.endsWith('.workers.dev') && previous && !previous.endsWith('.workers.dev')) return;
+  await storage.put(setupOriginKey, origin);
+}
+
 function randomCode() {
   return crypto.randomUUID().replaceAll('-', '');
 }

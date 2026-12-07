@@ -66,6 +66,8 @@ With Wrangler, rotate a key using `npx wrangler secret put WHATSAPP_API_KEY` or 
 
 For a domain with an active Cloudflare zone, open the Worker's **Settings → Domains & Routes → Add → Custom domain**. Enter the hostname. Cloudflare creates the DNS record and TLS certificate. You can also declare your hostname in Wrangler under `routes` with `custom_domain: true`. [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
+Open `/status` on the new domain to use it for future Menta sign-in links. The deploy script does this automatically when Wrangler reports a custom domain.
+
 ## Usage
 
 ### Connect Menta

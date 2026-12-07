@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Bridge, type Settings } from './bridge.ts';
-import { MentaSetup, setupOriginKey, supportsMentaSetup } from './menta-setup.ts';
+import { MentaSetup, recordSetupOrigin, supportsMentaSetup } from './menta-setup.ts';
 
 interface Env extends Settings {
   BRIDGE: DurableObjectNamespace<WhatsAppBridge>;
@@ -32,9 +32,7 @@ export class WhatsAppBridge extends DurableObject<Env> {
   }
 
   async rememberSetupOrigin(origin: string) {
-    await this.ctx.blockConcurrencyWhile(async () => {
-      if (!await this.ctx.storage.get(setupOriginKey)) await this.ctx.storage.put(setupOriginKey, origin);
-    });
+    await this.ctx.blockConcurrencyWhile(() => recordSetupOrigin(this.ctx.storage, origin));
   }
 
   async fetch(request: Request) {

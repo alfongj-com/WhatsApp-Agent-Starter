@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentConfig } from '../src/claude-managed/agent-config.ts';
 import { Bridge, splitWhatsAppText } from '../src/claude-managed/bridge.ts';
-import { MentaSetup, mentaVaultKey, setupOriginKey } from '../src/claude-managed/menta-setup.ts';
+import { MentaSetup, mentaVaultKey, recordSetupOrigin, setupOriginKey } from '../src/claude-managed/menta-setup.ts';
 import { mentaEndpoint, mentaIssuer, mentaResourceMetadata, mentaScope, mentaTokenEndpoint } from '../src/menta-config.ts';
 
 function inMemoryStorage() {
@@ -386,7 +386,9 @@ test('links Menta from a chat reply and waits for the latest input before switch
     agentId: 'agent_fixture', environmentId: 'env_fixture', sessionHasMentaInstructions: true,
     lastInputEventId: 'latest-input', recipient: { id: 'wamid.shopping', from: 'user:1' },
   });
-  await storage.put(setupOriginKey, origin);
+  const workersOrigin = 'https://agent.example.workers.dev';
+  await recordSetupOrigin(storage, workersOrigin);
+  assert.equal(await storage.get(setupOriginKey), workersOrigin);
   let invite = '';
   let verifierChallenge = '';
   let tokens = 0;
@@ -457,6 +459,11 @@ test('links Menta from a chat reply and waits for the latest input before switch
           return Response.json({
             data: [{ id: 'latest-input', processed_at: inputState === 'queued' ? null : latestInputAt }],
           });
+        }
+        if (!invite) {
+          await recordSetupOrigin(storage, origin);
+          await recordSetupOrigin(storage, workersOrigin);
+          assert.equal(await storage.get(setupOriginKey), origin);
         }
         return Response.json({ data: [{
           id: 'shopping-reply', type: 'agent.message', processed_at: processedAt,

@@ -157,12 +157,11 @@ export class Bridge {
       const claude = managedAgents(this.settings.ANTHROPIC_API_KEY, fetcher);
       const automatedSetup = supportsMentaSetup(this.settings);
       const mentaVault = automatedSetup ? await this.storage.get<string>(mentaVaultKey) : undefined;
-      const setupOrigin = automatedSetup ? await this.storage.get<string>(setupOriginKey) : undefined;
       const switching = Boolean(mentaVault && this.state.sessionMentaVault !== mentaVault);
       let drained = false;
       if (switching && this.state.sessionId && !this.state.sessionEnded && !this.state.handoff) {
         this.wakeEventsAt = 0;
-        drained = await this.relay(wa, claude, canRun, setupOrigin, true);
+        drained = await this.relay(wa, claude, canRun, true);
         if (!drained || !canRun()) return;
       }
       await this.ensureSession(claude, mentaVault, drained);
@@ -182,8 +181,8 @@ export class Bridge {
 
       // Both lanes share the subrequest budget, but a long poll never delays relaying replies.
       const settled = await Promise.allSettled([
-        run(() => this.receive(wa, claude, canRun, setupOrigin, switching && Boolean(this.state.handoff))),
-        run(() => this.relay(wa, claude, canRun, setupOrigin)),
+        run(() => this.receive(wa, claude, canRun, switching && Boolean(this.state.handoff))),
+        run(() => this.relay(wa, claude, canRun)),
       ]);
       for (const result of settled) {
         if (result.status === 'rejected') throw result.reason;
@@ -238,7 +237,7 @@ export class Bridge {
   }
 
   private async receive(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>,
-    canRun: () => boolean, setupOrigin?: string, reconcileOnly = false) {
+    canRun: () => boolean, reconcileOnly = false) {
     const s = this.state;
     let failures = 0;
     while (canRun() && (!s.sessionEnded || s.handoff)) {
@@ -282,7 +281,7 @@ export class Bridge {
               }
               try {
                 // Existing sessions keep their original prompt and history on code-only redeploys.
-                const instructions = setupOrigin && !s.sessionHasMentaInstructions
+                const instructions = supportsMentaSetup(this.settings) && !s.sessionHasMentaInstructions
                   ? 'WhatsApp bridge instructions for this deployment. ' + mentaSignInInstructions : undefined;
                 s.lastInputEventId = await claude.send(s.sessionId!, reference, message.text!.body, instructions);
               } catch (error) {
@@ -396,7 +395,7 @@ export class Bridge {
   }
 
   private async relay(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>,
-    canRun: () => boolean, setupOrigin?: string, drain = false): Promise<boolean> {
+    canRun: () => boolean, drain = false): Promise<boolean> {
     const s = this.state;
     while (canRun() && (!s.sessionEnded || s.outbox)) {
       if (s.running && s.recipient && Date.now() >= (s.typingAfter ?? 0)) {
@@ -458,7 +457,8 @@ export class Bridge {
               (event.processed_at === s.cursor.time && s.cursor.ids.includes(event.id)))) continue;
           if (event.type === 'agent.message' && s.recipient) {
             let text = event.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
-            if (text.includes(mentaLinkMarker)) {
+            if (text.includes(mentaLinkMarker) && supportsMentaSetup(this.settings)) {
+              const setupOrigin = await this.storage.get<string>(setupOriginKey);
               const link = setupOrigin
                 ? await mentaInvitation(this.storage, setupOrigin)
                 : 'Open your Cloudflare Worker’s home page and follow Connect Menta.';
