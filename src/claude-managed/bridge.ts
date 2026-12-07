@@ -84,7 +84,10 @@ export class Bridge {
   }
 
   async load() {
-    this.state = await this.storage.get<State>('bridge') ?? { offset: 0, startedAt: Date.now() };
+    const stored = await this.storage.get<State>('bridge');
+    this.state = stored ?? { offset: 0, startedAt: Date.now() };
+    // Keep messages sent between the first poke and the first alarm.
+    if (!stored) await this.save();
   }
 
   private async save() {

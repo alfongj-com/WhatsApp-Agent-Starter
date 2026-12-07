@@ -32,6 +32,18 @@ test('provisions a text assistant when no MCP server is configured', () => {
   assert.deepEqual(config.tools, []);
 });
 
+test('preserves the initial message cutoff from the first poke to the first alarm', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const storage = inMemoryStorage();
+  const worker = new Bridge(storage, settings);
+  await worker.load();
+  await worker.arm();
+  t.mock.timers.tick(2000);
+  await new Bridge(storage, settings).load();
+  assert.deepEqual(await storage.get('bridge'), { offset: 0, startedAt: start });
+});
+
 test('forwards messages, relays replies, and retains the same session and cursor after restart', { timeout: 10_000 }, async () => {
   const storage = inMemoryStorage();
   const mcpUrl = 'https://example.com/mcp';
