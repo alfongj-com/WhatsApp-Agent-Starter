@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentConfig } from '../src/claude-managed/agent-config.ts';
 import { Bridge, splitWhatsAppText } from '../src/claude-managed/bridge.ts';
+import { MentaSetup, mentaVaultKey, setupOriginKey } from '../src/claude-managed/menta-setup.ts';
+import { mentaEndpoint, mentaIssuer, mentaResourceMetadata, mentaScope, mentaTokenEndpoint } from '../src/menta-config.ts';
 
 function inMemoryStorage() {
   const values = new Map<string, unknown>();
@@ -10,6 +12,7 @@ function inMemoryStorage() {
     alarms,
     async get<T>(key: string) { return structuredClone(values.get(key)) as T | undefined; },
     async put<T>(key: string, value: T) { values.set(key, structuredClone(value)); },
+    async delete(key: string) { return values.delete(key); },
     async getAlarm() { return alarms.at(-1) ?? null; },
     async setAlarm(time: number) { alarms.push(time); },
   };
@@ -364,4 +367,136 @@ test('replaces a terminated session and keeps the WhatsApp cursor', async () => 
   assert.equal(sessionsCreated, 1);
   assert.equal(worker.status().sessionId, 'session_new');
   assert.equal(worker.status().offset, 48);
+});
+
+test('links Menta from a chat reply and waits for the latest input before switching sessions', { timeout: 10_000 }, async () => {
+  const storage = inMemoryStorage();
+  const origin = 'https://agent.example';
+  const callback = origin + '/menta/callback';
+  const authorize = 'https://menta.crossmint.com/oauth/authorize';
+  const registration = mentaIssuer + '/v1/oauth2/register';
+  const time = Date.now();
+  const processedAt = new Date(time).toISOString();
+  const sha256 = async (text: string) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).toString('base64url');
+  await storage.put('bridge', {
+    startedAt: time, sessionId: 'session_old', offset: 42, pollAfter: time + 30_000,
+    agentId: 'agent_fixture', environmentId: 'env_fixture', sessionHasMentaInstructions: true,
+    lastInputEventId: 'latest-input', recipient: { id: 'wamid.shopping', from: 'user:1' },
+  });
+  await storage.put(setupOriginKey, origin);
+  let invite = '';
+  let verifierChallenge = '';
+  let tokens = 0;
+  let sessions = 0;
+  let inputFinished = false;
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    switch (url.href) {
+      case mentaResourceMetadata.href:
+        return Response.json({ resource: mentaEndpoint, authorization_servers: [mentaIssuer] });
+      case mentaIssuer + '/.well-known/oauth-authorization-server':
+        return Response.json({
+          issuer: mentaIssuer, authorization_endpoint: authorize, token_endpoint: mentaTokenEndpoint,
+          registration_endpoint: registration, response_types_supported: ['code'],
+          code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
+        });
+      case registration: {
+        const params = await request.json() as Record<string, unknown>;
+        assert.deepEqual(params.redirect_uris, [callback]);
+        assert.equal(params.token_endpoint_auth_method, 'none');
+        return Response.json({ ...params, client_id: 'menta-client' });
+      }
+      case mentaTokenEndpoint: {
+        const params = new URLSearchParams(await request.text());
+        assert.equal(params.get('code'), 'menta-code');
+        assert.equal(params.get('redirect_uri'), callback);
+        assert.equal(await sha256(params.get('code_verifier')!), verifierChallenge);
+        tokens++;
+        return Response.json({
+          access_token: 'menta-access-fixture', token_type: 'Bearer',
+          refresh_token: 'menta-refresh-fixture', expires_in: 3600,
+        });
+      }
+    }
+    if (url.origin === 'https://api.whatsapp.com') {
+      assert.ok(url.pathname.endsWith('/messages'));
+      const message = await request.json() as { to: string; text: { body: string } };
+      assert.equal(message.to, 'user:1');
+      const [text, link] = message.text.body.split('\n');
+      assert.equal(text, 'Sign in to Menta to continue.');
+      assert.match(link, /^https:\/\/agent\.example\/menta\/connect\/[a-f0-9]{32}$/);
+      invite = link;
+      return Response.json({});
+    }
+    switch (url.pathname) {
+      case '/v1/vaults':
+        return Response.json({ id: 'vlt_fixture' });
+      case '/v1/vaults/vlt_fixture/credentials': {
+        const params = await request.json() as { auth: Record<string, unknown> };
+        assert.equal(params.auth.type, 'mcp_oauth');
+        assert.equal(params.auth.mcp_server_url, mentaEndpoint);
+        assert.equal(params.auth.access_token, 'menta-access-fixture');
+        assert.deepEqual(params.auth.refresh, {
+          token_endpoint: mentaTokenEndpoint, client_id: 'menta-client', refresh_token: 'menta-refresh-fixture',
+          resource: mentaEndpoint, token_endpoint_auth: { type: 'none' },
+        });
+        return Response.json({ id: 'vcrd_fixture' });
+      }
+      case '/v1/sessions/session_old/events':
+        if (url.searchParams.get('order') === 'desc') {
+          return Response.json({ data: [{ id: 'latest-input', processed_at: inputFinished ? processedAt : null }] });
+        }
+        return Response.json({ data: [{
+          id: 'shopping-reply', type: 'agent.message', processed_at: processedAt,
+          content: [{ type: 'text', text: 'Sign in to Menta to continue.\n[CONNECT_MENTA]' }],
+        }] });
+      case '/v1/sessions': {
+        assert.ok(inputFinished, 'never abandon a queued input');
+        sessions++;
+        const params = await request.json() as { agent: { mcp_servers: unknown; system: string }; vault_ids: string[] };
+        assert.deepEqual(params.vault_ids, ['vlt_fixture']);
+        assert.deepEqual(params.agent.mcp_servers, [{ type: 'url', name: 'menta', url: mentaEndpoint }]);
+        assert.match(params.agent.system, /Menta is the built-in shopping integration/);
+        return Response.json({ id: 'session_new' });
+      }
+      case '/v1/sessions/session_new/events':
+        return Response.json({ data: [] });
+      default:
+        assert.fail('Unexpected request ' + url.pathname);
+    }
+  };
+  await new Bridge(storage, settings, fetcher).alarm(150);
+  assert.ok(invite);
+  const setup = new MentaSetup(storage, settings.ANTHROPIC_API_KEY, fetcher);
+  const landing = await setup.handle(new Request(invite));
+  assert.equal(landing.status, 200);
+  assert.equal((await setup.handle(new Request(invite))).status, 200, 'link previews cannot use up the invite');
+  const cookie = landing.headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await setup.handle(new Request(origin + '/menta/start', {
+    method: 'POST', headers: { cookie, origin: 'https://other.example' },
+  }))).status, 403);
+  const start = await setup.handle(new Request(origin + '/menta/start', { method: 'POST', headers: { origin, cookie } }));
+  assert.equal(start.status, 303);
+  assert.equal((await setup.handle(new Request(invite))).status, 400, 'invitation is consumed after OAuth starts');
+  const authUrl = new URL(start.headers.get('location')!);
+  assert.equal(authUrl.searchParams.get('scope'), mentaScope);
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+  verifierChallenge = authUrl.searchParams.get('code_challenge')!;
+  const request = new Request(callback + '?code=menta-code&state=' + authUrl.searchParams.get('state'), { headers: { cookie } });
+  assert.equal((await setup.handle(new Request(request.url))).status, 400, 'callback requires the paired browser');
+  assert.equal((await setup.handle(new Request(callback + '?code=menta-code&state=invalid', { headers: { cookie } }))).status, 400);
+  assert.equal((await setup.handle(request)).status, 200);
+  assert.equal((await setup.handle(request)).status, 400, 'callback cannot be replayed');
+  assert.equal(tokens, 1);
+  assert.equal(await storage.get(mentaVaultKey), 'vlt_fixture');
+  const bridge = new Bridge(storage, settings, fetcher);
+  await bridge.alarm(150);
+  assert.equal(bridge.status().sessionId, 'session_old');
+  inputFinished = true;
+  await bridge.alarm(150);
+  assert.equal(bridge.status().sessionId, 'session_new');
+  assert.equal(bridge.status().offset, 42);
+  await new Bridge(storage, settings, fetcher).alarm(150);
+  assert.equal(sessions, 1, 'redeploy does not replace the new session again');
 });

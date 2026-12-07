@@ -1,5 +1,10 @@
 import { whatsapp, WhatsAppError, type InboundMessage } from '../whatsapp.ts';
 import { anthropicStatus, managedAgents, replyEvents } from './managed.ts';
+import { agentConfig, mentaLinkMarker, mentaSignInInstructions } from './agent-config.ts';
+import { mentaEndpoint } from '../menta-config.ts';
+import {
+  mentaInvitation, mentaVaultKey, pairingCommand, pairingKey, pairingTimeout, setupOriginKey, supportsMentaSetup, type Pairing,
+} from './menta-setup.ts';
 
 export type Settings = {
   WHATSAPP_API_KEY: string;
@@ -32,9 +37,12 @@ type State = {
   agentId?: string;
   environmentId?: string;
   sessionId?: string;
+  sessionMentaVault?: string;
+  sessionHasMentaInstructions?: boolean;
   sessionEnded?: boolean;
   running?: boolean;
   lastHandoffAt?: number;
+  lastInputEventId?: string;
   cursor?: { time: string; ids: string[] };
   lastRelayedEventId?: string;
   outbox?: { eventId?: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
@@ -72,6 +80,7 @@ export function splitWhatsAppText(text: string) {
 export class Bridge {
   private state!: State;
   private active = false;
+  private switchRequested = false;
   private wakeEventsAt = 0;
   private storage: Storage;
   private settings: Settings;
@@ -113,6 +122,10 @@ export class Bridge {
     }
   }
 
+  requestMentaSwitch() {
+    this.switchRequested = true;
+  }
+
   private async record(message: string) {
     if (message !== this.state.lastError) console.warn(message);
     this.state.lastError = message;
@@ -133,7 +146,8 @@ export class Bridge {
       const until = Date.now() + length;
       let requestsLeft = MAX_SUBREQUESTS;
       let stop = false;
-      const canRun = () => !stop && requestsLeft > 0 && Date.now() < until;
+      this.switchRequested = false;
+      const canRun = () => !stop && !this.switchRequested && requestsLeft > 0 && Date.now() < until;
       const fetcher: typeof fetch = (input, init) => {
         if (!canRun()) throw new CycleEnded();
         requestsLeft--;
@@ -141,9 +155,19 @@ export class Bridge {
       };
       const wa = whatsapp(this.settings.WHATSAPP_API_KEY, fetcher);
       const claude = managedAgents(this.settings.ANTHROPIC_API_KEY, fetcher);
-      await this.ensureSession(claude);
+      const automatedSetup = supportsMentaSetup(this.settings);
+      const mentaVault = automatedSetup ? await this.storage.get<string>(mentaVaultKey) : undefined;
+      const setupOrigin = automatedSetup ? await this.storage.get<string>(setupOriginKey) : undefined;
+      const switching = Boolean(mentaVault && this.state.sessionMentaVault !== mentaVault);
+      let drained = false;
+      if (switching && this.state.sessionId && !this.state.sessionEnded && !this.state.handoff) {
+        this.wakeEventsAt = 0;
+        drained = await this.relay(wa, claude, canRun, setupOrigin, true);
+        if (!drained || !canRun()) return;
+      }
+      await this.ensureSession(claude, mentaVault, drained);
 
-      const run = async (lane: () => Promise<void>) => {
+      const run = async (lane: () => Promise<unknown>) => {
         try {
           await lane();
         } catch (error) {
@@ -158,8 +182,8 @@ export class Bridge {
 
       // Both lanes share the subrequest budget, but a long poll never delays relaying replies.
       const settled = await Promise.allSettled([
-        run(() => this.receive(wa, claude, canRun)),
-        run(() => this.relay(wa, claude, canRun)),
+        run(() => this.receive(wa, claude, canRun, setupOrigin, switching && Boolean(this.state.handoff))),
+        run(() => this.relay(wa, claude, canRun, setupOrigin)),
       ]);
       for (const result of settled) {
         if (result.status === 'rejected') throw result.reason;
@@ -179,12 +203,13 @@ export class Bridge {
     }
   }
 
-  private async ensureSession(claude: ReturnType<typeof managedAgents>) {
+  private async ensureSession(claude: ReturnType<typeof managedAgents>, mentaVault?: string, drained = false) {
     const s = this.state;
-    if (s.handoff || s.outbox || (s.sessionId && !s.sessionEnded)) return;
+    if (s.handoff || s.outbox || (s.sessionId && !s.sessionEnded && !drained)) return;
+    const automatic = supportsMentaSetup(this.settings);
     const agent = this.settings.AGENT_ID?.trim() || s.agentId;
     if (!agent) {
-      s.agentId = await claude.createAgent(this.settings.MCP_SERVER_URL?.trim());
+      s.agentId = await claude.createAgent(automatic ? mentaEndpoint : this.settings.MCP_SERVER_URL?.trim());
       await this.save();
     }
     const environment = this.settings.ENVIRONMENT_ID?.trim() || s.environmentId;
@@ -192,24 +217,45 @@ export class Bridge {
       s.environmentId = await claude.createEnvironment();
       await this.save();
     }
+    const agentId = agent ?? s.agentId!;
+    const config = agentConfig(mentaVault ? mentaEndpoint : undefined);
+    // Unlinked sessions receive Menta's instructions but do not open an unauthenticated MCP connection.
     s.sessionId = await claude.createSession(
-      agent ?? s.agentId!, environment ?? s.environmentId!, this.settings.VAULT_ID?.trim(),
+      automatic ? {
+        type: 'agent_with_overrides', id: agentId,
+        system: config.system, mcp_servers: config.mcp_servers, tools: config.tools,
+      } : agentId,
+      environment ?? s.environmentId!, mentaVault ?? this.settings.VAULT_ID?.trim(),
     );
+    s.sessionMentaVault = mentaVault;
+    s.sessionHasMentaInstructions = automatic;
     s.sessionEnded = false;
     s.running = false;
+    delete s.lastInputEventId;
     delete s.cursor;
     delete s.lastRelayedEventId;
     await this.save();
   }
 
-  private async receive(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>, canRun: () => boolean) {
+  private async receive(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>,
+    canRun: () => boolean, setupOrigin?: string, reconcileOnly = false) {
     const s = this.state;
     let failures = 0;
     while (canRun() && (!s.sessionEnded || s.handoff)) {
+      if (reconcileOnly && !s.handoff) return;
       if (s.batch) {
         try {
           const message = s.batch.messages[s.batch.position];
           if (message) {
+            const pairing = pairingCommand.exec(message.text!.body.trim());
+            if (pairing && !s.handoff && supportsMentaSetup(this.settings)) {
+              await this.storage.put<Pairing>(pairingKey, {
+                code: pairing[1].toLowerCase(), expiresAt: Date.now() + pairingTimeout,
+              });
+              s.batch.position++;
+              await this.save();
+              continue;
+            }
             const reference = referenceFor(message.id);
             let unavailable = false;
             // Claude can finish before the send or reconciliation returns.
@@ -235,7 +281,10 @@ export class Bridge {
                 return;
               }
               try {
-                await claude.send(s.sessionId!, reference, message.text!.body);
+                // Existing sessions keep their original prompt and history on code-only redeploys.
+                const instructions = setupOrigin && !s.sessionHasMentaInstructions
+                  ? 'WhatsApp bridge instructions for this deployment. ' + mentaSignInInstructions : undefined;
+                s.lastInputEventId = await claude.send(s.sessionId!, reference, message.text!.body, instructions);
               } catch (error) {
                 const status = anthropicStatus(error);
                 if (status === 404 || status === 410) s.sessionEnded = true;
@@ -334,15 +383,20 @@ export class Bridge {
       this.state.sessionEnded = true;
       return 'unavailable';
     }
-    if (page.data.some(event => event.type === 'user.message' &&
-        event.content[0]?.type === 'text' && event.content[0].text === reference)) return 'accepted';
+    const accepted = page.data.find(event => event.type === 'user.message' &&
+        event.content[0]?.type === 'text' && event.content[0].text === reference);
+    if (accepted) {
+      this.state.lastInputEventId = accepted.id;
+      return 'accepted';
+    }
     attempt.page = page.next_page ?? undefined;
     if (attempt.scanningEndedSession && !attempt.page) return 'unavailable';
     await this.record('Unconfirmed Managed Agents input: waiting for the delivery reference in session history.');
     return 'pending';
   }
 
-  private async relay(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>, canRun: () => boolean) {
+  private async relay(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>,
+    canRun: () => boolean, setupOrigin?: string, drain = false): Promise<boolean> {
     const s = this.state;
     while (canRun() && (!s.sessionEnded || s.outbox)) {
       if (s.running && s.recipient && Date.now() >= (s.typingAfter ?? 0)) {
@@ -351,7 +405,7 @@ export class Bridge {
         try {
           await wa.read(s.recipient, pollSignal);
         } catch (error) {
-          if (budgetEnded(error)) return;
+          if (budgetEnded(error)) return false;
           const retryAfter = error instanceof WhatsAppError ? error.retryAfter ?? 0 : 0;
           s.typingAfter = Math.max(s.typingAfter, Date.now() + retryAfter);
           await this.save();
@@ -366,13 +420,14 @@ export class Bridge {
         continue;
       }
       let pageToken: string | undefined;
+      let scanned = false;
       const scanSince = s.cursor?.time;
       do {
         let page;
         try {
           page = await claude.events(s.sessionId!, replyEvents, scanSince, pageToken);
         } catch (error) {
-          if (budgetEnded(error)) return;
+          if (budgetEnded(error)) return false;
           const status = anthropicStatus(error);
           if (status === 404 || status === 410) {
             s.sessionEnded = true;
@@ -382,11 +437,17 @@ export class Bridge {
           break;
         }
         for (const event of page.data) {
-          if (!canRun()) return;
+          if (!canRun()) return false;
           if (s.cursor && (event.processed_at! < s.cursor.time ||
               (event.processed_at === s.cursor.time && s.cursor.ids.includes(event.id)))) continue;
           if (event.type === 'agent.message' && s.recipient) {
-            const text = event.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
+            let text = event.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
+            if (text.includes(mentaLinkMarker)) {
+              const link = setupOrigin
+                ? await mentaInvitation(this.storage, setupOrigin)
+                : 'Open your Cloudflare Worker’s home page and follow Connect Menta.';
+              text = text.replaceAll(mentaLinkMarker, link);
+            }
             if (text) s.outbox = { eventId: event.id, chunks: splitWhatsAppText(text), position: 0 };
           } else if (event.type === 'session.status_running') {
             s.running = true;
@@ -413,15 +474,23 @@ export class Bridge {
             // Commit the event cursor and its unsent text together before any external send.
             await this.save();
             while (s.outbox && canRun()) await this.sendChunk(wa, canRun);
-            if (!canRun()) return;
+            if (!canRun()) return false;
           }
           await this.save();
         }
         pageToken = page.next_page ?? undefined;
+        scanned = !pageToken;
       } while (pageToken && canRun() && !s.sessionEnded);
+      if (drain && scanned && !s.running && !s.outbox) {
+        if (!s.lastInputEventId) return true;
+        // An idle event can belong to the prior turn, with the latest input still queued.
+        const inputs = await claude.events(s.sessionId!, ['user.message'], undefined, undefined, 'desc');
+        if (inputs.data.some(event => event.id === s.lastInputEventId && event.processed_at)) return true;
+      }
       const recentInput = Date.now() - (s.lastHandoffAt ?? 0) < 60_000;
-      this.wakeEventsAt = Date.now() + (s.running || s.handoff || recentInput ? 4000 : 40_000);
+      this.wakeEventsAt = Date.now() + (drain || s.running || s.handoff || recentInput ? 4000 : 40_000);
     }
+    return Boolean(s.sessionEnded && !s.outbox);
   }
 
   private async sendChunk(wa: ReturnType<typeof whatsapp>, canRun: () => boolean) {

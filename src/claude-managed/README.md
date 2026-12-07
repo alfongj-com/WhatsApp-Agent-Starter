@@ -1,6 +1,6 @@
 # Cloudflare Worker and Claude Managed Agents
 
-This Worker connects a personal WhatsApp agent to a long-lived Claude Managed Agents session. One SQLite-backed Durable Object long-polls WhatsApp, queues messages in Claude, and sends Claude’s text replies to the chat. A five-minute cron trigger re-arms the Durable Object if its alarm stops.
+This Worker connects a personal WhatsApp agent to a long-lived Claude Managed Agents session that can securely shop for you through Menta. One SQLite-backed Durable Object long-polls WhatsApp, queues messages in Claude, and sends Claude’s text replies to the chat. A five-minute cron trigger re-arms the Durable Object if its alarm stops.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alfongj-com/WhatsApp-Agent-Starter)
 
@@ -28,13 +28,13 @@ This Worker connects a personal WhatsApp agent to a long-lived Claude Managed Ag
 | `WHATSAPP_API_KEY` | Create a personal agent under **WhatsApp → Settings → Agents**. Open the agent chat and copy the key from **Chat info → API key**. [WhatsApp developer manual](https://www.whatsapp.com/developer/WhatsApp-Agent-Platform-Developer-Manual.pdf) |
 | `ANTHROPIC_API_KEY` | Create a standard API key in a Claude Console workspace with billing and Managed Agents access. [Claude Console API keys](https://platform.claude.com/settings/keys) · [Managed Agents quickstart](https://platform.claude.com/docs/en/managed-agents/quickstart) |
 
-Cloudflare injects both keys into the Worker at runtime. The local starter’s setup page handles Menta sign-in. Stop any other poller using the same WhatsApp key before starting this Worker.
+Cloudflare injects both keys into the Worker at runtime. Stop any other poller using the same WhatsApp key before starting this Worker.
 
 ## Deploy
 
 ### Deploy to Cloudflare button
 
-Use the button at the top of this guide, sign in to Cloudflare, and enter both keys in the deployment form. The button requires a public repository and deploys its default branch. While the Worker is in a pull request, check out that branch and use Wrangler. [Cloudflare deploy button docs](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
+Use the button at the top of this guide, sign in to Cloudflare, and enter both keys in the deployment form. Keep the suggested `npm run deploy` command so the Worker learns its public URL for Menta links. The button requires a public repository and deploys its default branch. [Cloudflare deploy button docs](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
 
 ### Deploy with Wrangler
 
@@ -49,10 +49,10 @@ cp .dev.vars.example .dev.vars
 Fill in the two values in `.dev.vars`, which Git ignores, then upload them with the first deployment.
 
 ```sh
-npx wrangler deploy --secrets-file .dev.vars
+npm run deploy -- --secrets-file .dev.vars
 ```
 
-Remove the local secrets file after deployment. Use `npx wrangler deploy` for subsequent releases. Keep the Worker name and Durable Object binding and migration in place to preserve the conversation.
+Remove the local secrets file after deployment. Use `npm run deploy` for subsequent releases. To deploy directly with `npx wrangler deploy`, open `/status` on the Worker once after deployment to enable links from WhatsApp. Keep the Worker name and Durable Object binding and migration in place to preserve the conversation.
 
 ### Add or rotate secrets in Cloudflare
 
@@ -67,6 +67,14 @@ With Wrangler, rotate a key using `npx wrangler secret put WHATSAPP_API_KEY` or 
 For a domain with an active Cloudflare zone, open the Worker's **Settings → Domains & Routes → Add → Custom domain**. Enter the hostname. Cloudflare creates the DNS record and TLS certificate. You can also declare your hostname in Wrangler under `routes` with `custom_domain: true`. [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
 ## Usage
+
+### Connect Menta
+
+1. Ask your agent to buy something or check your recent Menta orders. It replies with a short-lived setup link.
+2. Open the link, select **Continue to Menta**, and sign in to your Menta account.
+3. Once setup confirms the connection, ask your agent to check your recent orders or send your shopping request again. Menta handles any checkout approvals on its site.
+
+The Worker provisions Claude with the shopping prompt and Menta MCP configuration. It stores your OAuth credential in a Claude Vault and automatically opens a Menta-enabled session after the old one finishes. That session starts with fresh conversation context. A regular redeploy keeps the existing session. If a setup link is missing or expired, open the Worker’s home page and follow **Connect Menta**, or ask again after opening `/status`.
 
 ### Check the bridge
 
@@ -102,9 +110,7 @@ To customize an installation, add optional text variables under **Settings → V
 | `VAULT_ID` | Attaches a Claude Vault when opening a new session. |
 | `MCP_SERVER_URL` | Adds a public HTTPS Streamable HTTP MCP server when the Worker first provisions its own Claude agent. |
 
-With these variables unset, the Worker provisions a text assistant. The [agent config](agent-config.ts) attaches a configured server via `mcp_servers` and allows its tools to run. For an existing installation, create or update the agent in Claude and set `AGENT_ID` if you created a new one. Terminate the current session in Claude so the bridge opens a session using the updated configuration.
-
-Menta’s hosted endpoint at `https://menta.crossmint.com/mcp` requires OAuth. Configure the endpoint on the Claude agent and authorize a matching Claude Vault credential, then set `VAULT_ID` before opening a new session. Menta handles user approval for checkout. [Claude MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector) · [Claude Vaults](https://platform.claude.com/docs/en/managed-agents/vaults)
+The default shopping setup uses `https://menta.crossmint.com/mcp`. Setting `AGENT_ID`, `VAULT_ID`, or `MCP_SERVER_URL` selects custom Claude or MCP configuration. For a custom authenticated server, configure it on the agent, attach a matching Vault, and terminate the current session so the bridge can pick up the changes. [Claude MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector) · [Claude Vaults](https://platform.claude.com/docs/en/managed-agents/vaults)
 
 ## Costs
 
