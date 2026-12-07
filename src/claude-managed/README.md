@@ -95,7 +95,7 @@ Open `GET /status` on the Worker’s URL to arm the poller immediately, then sen
 
 The offset advances after every text message in a WhatsApp batch has reached Claude or has a saved failure notice for the chat. The session ID persists through redeploys and changes when Claude terminates the session. The poll time records the start of the latest update request. The error field holds the most recently recorded error, even after recovery. The endpoint exposes operational metadata, so restrict access to it through Cloudflare if you need that metadata to be private.
 
-The bridge checks Claude history for the delivery reference if an input request has an uncertain outcome. It holds the batch while the session can still accept the input. If the session ends and acceptance remains uncertain, the bridge queues a notice for WhatsApp and continues in a new session. WhatsApp reply chunks that may have been accepted before an interruption are skipped to avoid sending duplicates. Check the chat if status reports uncertain reply delivery.
+The bridge checks Claude history for the delivery reference if an input request has an uncertain outcome. After a two-minute grace period or when the session ends, it makes one final pass through the history. If it still cannot confirm delivery, it queues a WhatsApp notice and continues with the remaining messages. It starts a new Claude session if the old one ended. WhatsApp reply chunks that may have been accepted before an interruption are skipped to avoid sending duplicates. Check the chat if status reports uncertain reply delivery.
 
 ### Verify a redeploy
 

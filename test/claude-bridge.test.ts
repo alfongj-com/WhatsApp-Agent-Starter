@@ -184,6 +184,56 @@ test('recognizes an uncertain input already recorded by Anthropic without resend
   assert.equal((await storage.get<{ handoff?: unknown }>('bridge'))?.handoff, undefined);
 });
 
+for (const accepted of [false, true]) {
+  test(`does a fresh history scan after the reconciliation deadline with an ${accepted ? 'accepted' : 'unsent'} input`, async () => {
+    const storage = inMemoryStorage();
+    const time = Date.now();
+    await storage.put('bridge', {
+      startedAt: time, sessionId: 'session_fixture', sessionHasMentaInstructions: true, offset: 5,
+      pollAfter: time + 30_000,
+      batch: { offset: 6, position: 0, messages: [
+        { id: 'wamid.interrupted', type: 'text', from: 'user:1', text: { body: 'Check out this item' } },
+        { id: 'wamid.next', type: 'text', from: 'user:1', text: { body: 'Hello' } },
+      ] },
+      handoff: { session: 'session_fixture', page: 'old-page', expiresAt: time - 1 },
+    });
+    const historyPages: (string | null)[] = [];
+    const notices: string[] = [];
+    const inputs: string[] = [];
+    const worker = new Bridge(storage, settings, async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/statuses')) return Response.json({});
+      if (url.pathname.endsWith('/messages')) {
+        const reply = await request.json() as { text: { body: string } };
+        notices.push(reply.text.body);
+        return Response.json({});
+      }
+      assert.equal(url.pathname, '/v1/sessions/session_fixture/events');
+      if (request.method === 'POST') {
+        const body = await request.json() as { events: { content: { text: string }[] }[] };
+        inputs.push(body.events[0].content[0].text);
+        return Response.json({ data: [{ type: 'user.message', id: 'next' }] });
+      }
+      if (url.searchParams.getAll('types[]').includes('user.message')) {
+        historyPages.push(url.searchParams.get('page'));
+        return Response.json({ next_page: null, data: accepted ? [{
+          id: 'accepted', type: 'user.message',
+          content: [{ type: 'text', text: 'WhatsApp delivery reference: wamid.interrupted' }],
+        }] : [] });
+      }
+      return Response.json({ next_page: null, data: [] });
+    });
+    await worker.alarm(1500);
+    assert.deepEqual(historyPages, [null]);
+    assert.deepEqual(inputs, ['WhatsApp delivery reference: wamid.next']);
+    assert.equal(worker.status().offset, 6);
+    assert.equal(worker.status().sessionId, 'session_fixture');
+    assert.equal(notices.length, accepted ? 0 : 1);
+    if (!accepted) assert.match(notices[0], /couldn’t confirm that your last request reached the assistant/);
+  });
+}
+
 for (const historyGone of [false, true]) {
   test(`recovers an uncertain input when the old session history is ${historyGone ? 'unavailable' : 'missing its delivery reference'}`, async () => {
     const storage = inMemoryStorage();
