@@ -377,6 +377,9 @@ test('links Menta from a chat reply and waits for the latest input before switch
   const registration = mentaIssuer + '/v1/oauth2/register';
   const time = Date.now();
   const processedAt = new Date(time).toISOString();
+  const latestInputAt = new Date(time + 1000).toISOString();
+  const finalReplyAt = new Date(time + 2000).toISOString();
+  const finalIdleAt = new Date(time + 3000).toISOString();
   const sha256 = async (text: string) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).toString('base64url');
   await storage.put('bridge', {
     startedAt: time, sessionId: 'session_old', offset: 42, pollAfter: time + 30_000,
@@ -388,7 +391,8 @@ test('links Menta from a chat reply and waits for the latest input before switch
   let verifierChallenge = '';
   let tokens = 0;
   let sessions = 0;
-  let inputFinished = false;
+  let inputState: 'queued' | 'starting' | 'running' | 'finished' = 'queued';
+  let finalReplies = 0;
   const fetcher: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -423,6 +427,10 @@ test('links Menta from a chat reply and waits for the latest input before switch
       assert.ok(url.pathname.endsWith('/messages'));
       const message = await request.json() as { to: string; text: { body: string } };
       assert.equal(message.to, 'user:1');
+      if (message.text.body === 'Here is the last reply from the old session.') {
+        finalReplies++;
+        return Response.json({});
+      }
       const [text, link] = message.text.body.split('\n');
       assert.equal(text, 'Sign in to Menta to continue.');
       assert.match(link, /^https:\/\/agent\.example\/menta\/connect\/[a-f0-9]{32}$/);
@@ -445,15 +453,28 @@ test('links Menta from a chat reply and waits for the latest input before switch
       }
       case '/v1/sessions/session_old/events':
         if (url.searchParams.get('order') === 'desc') {
-          return Response.json({ data: [{ id: 'latest-input', processed_at: inputFinished ? processedAt : null }] });
+          if (inputState === 'starting') inputState = 'running';
+          return Response.json({
+            data: [{ id: 'latest-input', processed_at: inputState === 'queued' ? null : latestInputAt }],
+          });
         }
         return Response.json({ data: [{
           id: 'shopping-reply', type: 'agent.message', processed_at: processedAt,
           content: [{ type: 'text', text: 'Sign in to Menta to continue.\n[CONNECT_MENTA]' }],
-        }] });
+        }, {
+          id: 'previous-idle', type: 'session.status_idle', processed_at: processedAt,
+          stop_reason: { type: 'end_turn' },
+        }, ...(inputState === 'finished' ? [{
+          id: 'final-reply', type: 'agent.message', processed_at: finalReplyAt,
+          content: [{ type: 'text', text: 'Here is the last reply from the old session.' }],
+        }, {
+          id: 'final-idle', type: 'session.status_idle', processed_at: finalIdleAt,
+          stop_reason: { type: 'end_turn' },
+        }] : [])] });
       case '/v1/sessions': {
-        assert.ok(inputFinished, 'never abandon a queued input');
         sessions++;
+        assert.equal(inputState, 'finished', 'wait for the idle event after the latest input');
+        assert.equal(finalReplies, 1, 'relay the last reply before replacing the session');
         const params = await request.json() as { agent: { mcp_servers: unknown; system: string }; vault_ids: string[] };
         assert.deepEqual(params.vault_ids, ['vlt_fixture']);
         assert.deepEqual(params.agent.mcp_servers, [{ type: 'url', name: 'menta', url: mentaEndpoint }]);
@@ -490,10 +511,16 @@ test('links Menta from a chat reply and waits for the latest input before switch
   assert.equal((await setup.handle(request)).status, 400, 'callback cannot be replayed');
   assert.equal(tokens, 1);
   assert.equal(await storage.get(mentaVaultKey), 'vlt_fixture');
+  const stored = await storage.get<Record<string, unknown>>('bridge');
+  await storage.put('bridge', { ...stored, sendAfter: 0 });
   const bridge = new Bridge(storage, settings, fetcher);
   await bridge.alarm(150);
   assert.equal(bridge.status().sessionId, 'session_old');
-  inputFinished = true;
+  inputState = 'starting';
+  await bridge.alarm(150);
+  assert.equal(sessions, 0, 'processing the input is insufficient while the reply and idle event are still pending');
+  assert.equal(bridge.status().sessionId, 'session_old');
+  inputState = 'finished';
   await bridge.alarm(150);
   assert.equal(bridge.status().sessionId, 'session_new');
   assert.equal(bridge.status().offset, 42);

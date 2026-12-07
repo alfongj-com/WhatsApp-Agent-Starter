@@ -421,10 +421,22 @@ export class Bridge {
       }
       let pageToken: string | undefined;
       let scanned = false;
-      const scanSince = s.cursor?.time;
+      let scanSince = s.cursor?.time;
+      let latestInputAt: string | null | undefined;
+      let idleAfterInput = false;
       do {
         let page;
         try {
+          if (drain && !pageToken) {
+            // Check the input before scanning replies. A prior scan could still see the preceding turn's idle event.
+            const inputs = await claude.events(s.sessionId!, ['user.message'], undefined, undefined, 'desc');
+            const latest = s.lastInputEventId
+              ? inputs.data.find(event => event.id === s.lastInputEventId)
+              : inputs.data[0];
+            if (latest || s.lastInputEventId) latestInputAt = latest?.processed_at ?? null;
+            // Re-read the idle event even if it was already relayed in an earlier alarm.
+            if (latestInputAt && scanSince && latestInputAt < scanSince) scanSince = latestInputAt;
+          }
           page = await claude.events(s.sessionId!, replyEvents, scanSince, pageToken);
         } catch (error) {
           if (budgetEnded(error)) return false;
@@ -438,6 +450,10 @@ export class Bridge {
         }
         for (const event of page.data) {
           if (!canRun()) return false;
+          if (latestInputAt && event.processed_at && event.processed_at > latestInputAt) {
+            if (event.type === 'session.status_idle') idleAfterInput = event.stop_reason.type !== 'requires_action';
+            else if (event.type === 'session.status_running') idleAfterInput = false;
+          }
           if (s.cursor && (event.processed_at! < s.cursor.time ||
               (event.processed_at === s.cursor.time && s.cursor.ids.includes(event.id)))) continue;
           if (event.type === 'agent.message' && s.recipient) {
@@ -481,12 +497,7 @@ export class Bridge {
         pageToken = page.next_page ?? undefined;
         scanned = !pageToken;
       } while (pageToken && canRun() && !s.sessionEnded);
-      if (drain && scanned && !s.running && !s.outbox) {
-        if (!s.lastInputEventId) return true;
-        // An idle event can belong to the prior turn, with the latest input still queued.
-        const inputs = await claude.events(s.sessionId!, ['user.message'], undefined, undefined, 'desc');
-        if (inputs.data.some(event => event.id === s.lastInputEventId && event.processed_at)) return true;
-      }
+      if (drain && scanned && !s.outbox && (idleAfterInput || (latestInputAt === undefined && !s.running))) return true;
       const recentInput = Date.now() - (s.lastHandoffAt ?? 0) < 60_000;
       this.wakeEventsAt = Date.now() + (drain || s.running || s.handoff || recentInput ? 4000 : 40_000);
     }
