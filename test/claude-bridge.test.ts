@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { agentConfig } from '../src/claude-managed/agent-config.ts';
 import { Bridge, splitWhatsAppText } from '../src/claude-managed/bridge.ts';
 
 function inMemoryStorage() {
@@ -25,8 +26,16 @@ test('splits long WhatsApp replies without dropping text or splitting an emoji',
   assert.ok(chunks[1].startsWith('🌖'));
 });
 
+test('provisions a text assistant when no MCP server is configured', () => {
+  const config = agentConfig();
+  assert.deepEqual(config.mcp_servers, []);
+  assert.deepEqual(config.tools, []);
+});
+
 test('forwards messages, relays replies, and retains the same session and cursor after restart', { timeout: 10_000 }, async () => {
   const storage = inMemoryStorage();
+  const mcpUrl = 'https://example.com/mcp';
+  const workerSettings = { ...settings, MCP_SERVER_URL: mcpUrl, VAULT_ID: 'vault_fixture' };
   const { promise: pollEntered, resolve: startedPoll } = Promise.withResolvers<void>();
   const { promise: pollReleased, resolve: releasePoll } = Promise.withResolvers<void>();
   const { promise: inputAccepted, resolve: accepted } = Promise.withResolvers<void>();
@@ -65,15 +74,23 @@ test('forwards messages, relays replies, and retains the same session and cursor
     assert.equal(request.headers.get('authorization'), 'Bearer anthropic-fixture');
     assert.equal(request.headers.get('anthropic-beta'), 'managed-agents-2026-04-01');
     switch (url.pathname) {
-      case '/v1/agents':
+      case '/v1/agents': {
         calls.agents++;
+        const config = await request.json() as ReturnType<typeof agentConfig>;
+        assert.deepEqual(config.mcp_servers, [{ type: 'url', name: 'commerce', url: mcpUrl }]);
+        assert.deepEqual(config.tools, [{
+          type: 'mcp_toolset', mcp_server_name: 'commerce', default_config: { permission_policy: { type: 'always_allow' } },
+        }]);
         return Response.json({ id: 'agent_fixture' });
+      }
       case '/v1/environments':
         calls.environments++;
         return Response.json({ id: 'env_fixture' });
       case '/v1/sessions':
         calls.sessions++;
-        assert.deepEqual(await request.json(), { agent: 'agent_fixture', environment_id: 'env_fixture' });
+        assert.deepEqual(await request.json(), {
+          agent: 'agent_fixture', environment_id: 'env_fixture', vault_ids: ['vault_fixture'],
+        });
         return Response.json({ id: 'session_fixture' });
       case '/v1/sessions/session_fixture/events':
         if (request.method === 'POST') {
@@ -103,7 +120,7 @@ test('forwards messages, relays replies, and retains the same session and cursor
         assert.fail('Unexpected path ' + url.pathname);
     }
   };
-  const worker = new Bridge(storage, settings, fetcher);
+  const worker = new Bridge(storage, workerSettings, fetcher);
   await worker.load();
   const alarm = worker.alarm(1400);
   await pollEntered;
@@ -116,7 +133,7 @@ test('forwards messages, relays replies, and retains the same session and cursor
   assert.equal(worker.status().sessionId, 'session_fixture');
   assert.equal((await storage.get<{ lastRelayedEventId: string }>('bridge'))?.lastRelayedEventId, 'reply');
 
-  const restarted = new Bridge(storage, settings, fetcher);
+  const restarted = new Bridge(storage, workerSettings, fetcher);
   await restarted.alarm(1100);
   assert.deepEqual(calls, { polls: 1, inputs: 1, replies: 1, agents: 1, environments: 1, sessions: 1 });
   assert.equal(restarted.status().sessionId, 'session_fixture');

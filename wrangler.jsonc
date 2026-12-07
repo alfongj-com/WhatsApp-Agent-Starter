@@ -7,11 +7,7 @@
   "secrets": {
     "required": ["WHATSAPP_API_KEY", "ANTHROPIC_API_KEY"]
   },
-  "vars": {
-    "AGENT_ID": "",
-    "ENVIRONMENT_ID": "",
-    "VAULT_ID": ""
-  },
+  "keep_vars": true,
   "durable_objects": {
     "bindings": [{ "name": "BRIDGE", "class_name": "WhatsAppBridge" }]
   },

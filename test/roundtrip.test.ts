@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { MockLanguageModelV4 } from 'ai/test';
-import { processNext, type PollState } from '../src/inbox.ts';
+import { processNext, type PollState } from '../src/vercel-ai/inbox.ts';
 import { whatsapp } from '../src/whatsapp.ts';
 
 test('turns an inbound WhatsApp message into a Menta tool call and a quoted reply', async t => {
@@ -13,8 +13,8 @@ test('turns an inbound WhatsApp message into a Menta tool call and a quoted repl
   t.after(() => rm(directory, { recursive: true, force: true }));
   process.env.APP_DATA_DIR = directory;
   process.env.APP_STORAGE_KEY = randomBytes(32).toString('hex');
-  const { readData, writeData, lockWorker } = await import('../src/storage.ts');
-  const { respond } = await import('../src/agent.ts');
+  const { readData, writeData, lockWorker } = await import('../src/vercel-ai/storage.ts');
+  const { respond } = await import('../src/vercel-ai/agent.ts');
   await writeData('menta.enc', { tokens: { access_token: 'fixture-token', token_type: 'Bearer' } });
   const lock = await lockWorker();
   assert.ok(lock);

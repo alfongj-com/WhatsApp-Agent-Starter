@@ -12,8 +12,8 @@ export function managedAgents(apiKey: string, fetcher: typeof fetch) {
   });
   const { agents, environments, sessions } = client.beta;
   return {
-    async createAgent() {
-      return (await agents.create(agentConfig)).id;
+    async createAgent(mcpServerUrl?: string) {
+      return (await agents.create(agentConfig(mcpServerUrl))).id;
     },
     async createEnvironment() {
       return (await environments.create({

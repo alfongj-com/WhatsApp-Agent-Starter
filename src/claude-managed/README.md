@@ -93,11 +93,18 @@ The bridge checks Claude history for the delivery reference if an input request 
 
 ## Configure Claude or MCP
 
-Set `AGENT_ID` and `ENVIRONMENT_ID` in `wrangler.jsonc` to use existing resources. These values apply when the bridge creates a session. To switch an existing conversation to another agent or environment, terminate the current session in Claude so the bridge can open a new one with the configured IDs.
+To customize an installation, add optional text variables under **Settings → Variables and Secrets** on your Worker. Wrangler preserves these values on redeploy.
 
-Set the public HTTPS Streamable HTTP MCP URL in [the agent config](agent-config.ts) before initial provisioning. The agent config attaches the server via `mcp_servers` and allows the MCP toolset to run. With the URL blank, the starter deploys as a text assistant. To change the MCP server on an existing installation, create or update an agent in Claude and start a new session with that configuration.
+| Variable | When it applies |
+| --- | --- |
+| `AGENT_ID` | Selects an existing Claude agent when opening a new session. |
+| `ENVIRONMENT_ID` | Selects an existing Claude environment when opening a new session. |
+| `VAULT_ID` | Attaches a Claude Vault when opening a new session. |
+| `MCP_SERVER_URL` | Adds a public HTTPS Streamable HTTP MCP server when the Worker first provisions its own Claude agent. |
 
-Menta’s hosted endpoint at `https://menta.crossmint.com/mcp` requires OAuth. Configure the endpoint on a Claude agent and provide a matching Claude Vault credential. Set `VAULT_ID` in `wrangler.jsonc` to attach that vault when creating a session. Menta handles user approval for checkout. The [Vercel AI SDK starter](../../README.md#getting-started) includes a local Menta OAuth setup page. [Claude MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector) · [Claude Vaults](https://platform.claude.com/docs/en/managed-agents/vaults)
+With these variables unset, the Worker provisions a text assistant. The [agent config](agent-config.ts) attaches a configured server via `mcp_servers` and allows its tools to run. For an existing installation, create or update the agent in Claude and set `AGENT_ID` if you created a new one. Terminate the current session in Claude so the bridge opens a session using the updated configuration.
+
+Menta’s hosted endpoint at `https://menta.crossmint.com/mcp` requires OAuth. Configure the endpoint on the Claude agent and authorize a matching Claude Vault credential, then set `VAULT_ID` before opening a new session. Menta handles user approval for checkout. [Claude MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector) · [Claude Vaults](https://platform.claude.com/docs/en/managed-agents/vaults)
 
 ## Costs
 

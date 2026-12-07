@@ -3,7 +3,7 @@ import { respond } from './agent.ts';
 import { enqueueBatch, processNext, type PollState } from './inbox.ts';
 import { isMentaConnected, MentaSignInRequired } from './menta.ts';
 import { lockWorker, readData, validateStorageKey, writeData } from './storage.ts';
-import { whatsapp, WhatsAppError } from './whatsapp.ts';
+import { whatsapp, WhatsAppError } from '../whatsapp.ts';
 
 const stateFile = 'poller.enc';
 const key = process.env.WHATSAPP_AGENT_API_KEY?.trim();

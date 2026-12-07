@@ -4,5 +4,6 @@
     "lib": ["es2024"],
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/claude-managed/**/*.ts", "src/whatsapp.ts"]
+  "include": ["src/claude-managed/**/*.ts", "src/whatsapp.ts"],
+  "exclude": []
 }

@@ -1,6 +1,5 @@
 import type { ModelMessage } from 'ai';
-import type { InboundMessage } from './whatsapp.ts';
-import { WhatsAppError, WhatsAppRequestNotStarted } from './whatsapp.ts';
+import { WhatsAppError, WhatsAppRequestNotStarted, type InboundMessage } from '../whatsapp.ts';
 
 type Phase = 'new' | 'processing' | 'ready' | 'sending';
 export type InboxItem = { message: InboundMessage; phase: Phase; reply?: string };

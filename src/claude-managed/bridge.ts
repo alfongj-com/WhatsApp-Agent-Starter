@@ -7,6 +7,7 @@ export type Settings = {
   AGENT_ID?: string;
   ENVIRONMENT_ID?: string;
   VAULT_ID?: string;
+  MCP_SERVER_URL?: string;
 };
 
 type Storage = {
@@ -180,7 +181,7 @@ export class Bridge {
     if (s.handoff || s.outbox || (s.sessionId && !s.sessionEnded)) return;
     const agent = this.settings.AGENT_ID?.trim() || s.agentId;
     if (!agent) {
-      s.agentId = await claude.createAgent();
+      s.agentId = await claude.createAgent(this.settings.MCP_SERVER_URL?.trim());
       await this.save();
     }
     const environment = this.settings.ENVIRONMENT_ID?.trim() || s.environmentId;

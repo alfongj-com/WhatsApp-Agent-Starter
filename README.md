@@ -2,14 +2,12 @@
 
 A starter for connecting a personal WhatsApp agent to an AI assistant.
 
-- **Cloudflare Worker + Claude Managed Agents** runs continuously and keeps the conversation across deploys. It supports an optional MCP server. [Cloudflare deployment guide](src/claude-managed/README.md)
-- **Vercel AI SDK + Menta** runs locally with an OAuth setup page and a standalone WhatsApp poller. [Local setup](#getting-started)
-
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alfongj-com/WhatsApp-Agent-Starter)
 
 ## Table of Contents
 
 - [About the Project](#about-the-project)
+- [Choose a Deployment](#choose-a-deployment)
 - [Getting Started](#getting-started)
 - [Usage](#usage)
 - [Development](#development)
@@ -17,15 +15,28 @@ A starter for connecting a personal WhatsApp agent to an AI assistant.
 
 ## About the Project
 
-Both backends long-poll the WhatsApp Agent Platform and reply in your agent's chat. The Cloudflare guide covers hosted deployment, Worker secrets, custom domains, and the status endpoint. The rest of this guide covers running the Vercel AI SDK starter with Menta locally.
+Both backends use the same WhatsApp API client to long-poll the WhatsApp Agent Platform and reply to text messages in your agent’s chat. Use one poller per WhatsApp agent key.
 
 ### Built With
 
-- [Vercel AI SDK](https://ai-sdk.dev/) for the agent and MCP client
+- [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/quickstart) or [Vercel AI SDK](https://ai-sdk.dev/) for the agent
 - [WhatsApp Agent Platform](https://www.whatsapp.com/developer/WhatsApp-Agent-Platform-Developer-Manual.pdf) for text messages
 - [Menta MCP](https://menta.crossmint.com/help) for orders and checkout
 
+## Choose a Deployment
+
+| Poller host | Agent backend | Menta setup | Guide |
+| --- | --- | --- | --- |
+| **Cloudflare Workers** with a Durable Object | **Claude Managed Agents**, with the conversation stored by Claude | Optional. Configure the MCP server on your Claude agent and authorize it through Claude Vault. Two API keys are enough for a text assistant. | [Deploy to Cloudflare](src/claude-managed/README.md) |
+| **Local machine or always-on Node.js host** with persistent disk | **Vercel AI SDK** using Vercel AI Gateway, with state on the Node host | Required. Connect Menta through the local OAuth setup page. | [Run the Node.js starter](#getting-started) |
+
+These are the two integrations shipped here. The Node.js starter uses Vercel AI SDK as a library and needs a long-running process. A Vercel deployment would need a Daemon and durable state, which this starter does not configure. Claude Managed Agents runs the agent session, while Cloudflare runs its WhatsApp poller.
+
+The [Cloudflare and Claude code](src/claude-managed/) and the [Node.js and Vercel AI SDK code](src/vercel-ai/) have separate entry points. Both use the [WhatsApp API client](src/whatsapp.ts). Set keys and account-specific values in the selected host’s environment.
+
 ## Getting Started
+
+Follow these steps for the Node.js starter.
 
 ### Prerequisites
 
@@ -57,6 +68,8 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 1. Run `npm run setup` and open <http://127.0.0.1:4147> on the same machine. Paste the temporary setup code printed in the terminal, then connect your Menta account. The two API keys stay in `.env`.
 2. Once the page shows **Connected**, close the setup process and run `npm run poll` from the same directory.
 3. Send a new text message in your personal WhatsApp agent's chat.
+
+On a remote Node.js host, run the setup process on that host and access its loopback port from your machine with an SSH tunnel such as `ssh -L 4147:127.0.0.1:4147 user@host`. Open the same local setup URL, then run `npm run poll` on the host under a process supervisor.
 
 ## Usage
 
