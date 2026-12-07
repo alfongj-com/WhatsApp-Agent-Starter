@@ -214,6 +214,43 @@ for (const historyGone of [false, true]) {
   });
 }
 
+test('relays a single notice when Claude exhausts its turn retries', async () => {
+  const storage = inMemoryStorage();
+  const time = Date.now();
+  await storage.put('bridge', {
+    startedAt: time, sessionId: 'session_fixture', offset: 20, pollAfter: time + 30_000,
+    recipient: { id: 'wamid.previous', from: 'user:1' },
+  });
+  const notices: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/messages')) {
+      const reply = await request.json() as { to: string; text: { body: string } };
+      assert.equal(reply.to, 'user:1');
+      notices.push(reply.text.body);
+      return Response.json({});
+    }
+    assert.equal(request.method, 'GET');
+    assert.equal(path, '/v1/sessions/session_fixture/events');
+    return Response.json({ data: [
+      {
+        id: 'retries', type: 'session.error', processed_at: new Date(time).toISOString(),
+        error: { type: 'model_overloaded', retry_status: { type: 'retrying' } },
+      },
+      {
+        id: 'exhausted', type: 'session.status_idle', processed_at: new Date(time + 1).toISOString(),
+        stop_reason: { type: 'retries_exhausted' },
+      },
+    ], next_page: null });
+  };
+  await new Bridge(storage, settings, fetcher).alarm(250);
+  await new Bridge(storage, settings, fetcher).alarm(250);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /finish processing one or more recent messages/);
+  assert.equal((await storage.get<{ lastRelayedEventId?: string }>('bridge'))?.lastRelayedEventId, 'exhausted');
+});
+
 test('persists a cooldown on WhatsApp poll replacement without advancing the offset', async () => {
   const storage = inMemoryStorage();
   await storage.put('bridge', { startedAt: Date.now(), sessionId: 'session_fixture', offset: 11 });

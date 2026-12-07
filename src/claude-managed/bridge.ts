@@ -385,8 +385,14 @@ export class Bridge {
           } else if (event.type === 'session.status_idle' || event.type === 'session.status_terminated') {
             s.running = false;
             s.sessionEnded = event.type === 'session.status_terminated';
-            if (event.type === 'session.status_idle' && event.stop_reason.type === 'requires_action') {
-              await this.record('Managed Agents requires_action: check MCP tool permissions and the pending confirmation.');
+            if (event.type === 'session.status_idle') {
+              if (event.stop_reason.type === 'requires_action') {
+                await this.record('Managed Agents requires_action: check MCP tool permissions and the pending confirmation.');
+              } else if (event.stop_reason.type === 'retries_exhausted' && s.recipient) {
+                s.outbox = { eventId: event.id, chunks: [
+                  'I couldn’t finish processing one or more recent messages. If any involved a checkout, ask me to check its status before trying again.',
+                ], position: 0 };
+              }
             }
           } else if (event.type === 'session.error') {
             await this.record('Managed Agents session error: ' + event.error.type);
