@@ -207,6 +207,8 @@ export class Bridge {
           const message = s.batch.messages[s.batch.position];
           if (message) {
             const reference = referenceFor(message.id);
+            // Claude can finish before the send or reconciliation returns.
+            s.recipient = message;
             if (s.handoff) {
               if (!await this.reconcile(claude, reference)) {
                 await pause(5000);
@@ -233,7 +235,6 @@ export class Bridge {
             }
             s.batch.position++;
             delete s.handoff;
-            s.recipient = message;
             s.running = true;
             s.lastHandoffAt = Date.now();
             this.wakeEventsAt = 0;
