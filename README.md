@@ -1,8 +1,12 @@
 # WhatsApp Agent Starter
 
+Choose between the [local Vercel AI SDK starter](#vercel-ai-sdk-starter) and the [always-on Cloudflare Worker with Claude Managed Agents](src/claude-managed/README.md).
+
+## Vercel AI SDK starter
+
 A text-first shopping assistant for a personal WhatsApp agent. It uses the Vercel AI SDK's ToolLoopAgent and MCP client to talk to Menta over Streamable HTTP. The setup page handles Menta OAuth, and a separate Node process long-polls the WhatsApp Agent Platform.
 
-## Run locally
+### Run locally
 
 1. Install Node.js 24 or newer and run `npm ci`.
 2. Set the variables in [the environment template](.env.example) in your shell or a private `.env` file. Get the WhatsApp API key from your agent's chat info in WhatsApp and create a Vercel AI Gateway API key. Generate the storage key once with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and keep it across restarts.
@@ -11,7 +15,7 @@ A text-first shopping assistant for a personal WhatsApp agent. It uses the Verce
 
 Try “Check the status of my recent Menta orders.” To start a checkout, send an item or a product link, the store, and your maximum total spend. Follow Menta’s secure approval links in the chat if checkout pauses. Send a follow-up text to check progress. Use Menta’s secure forms for card details, passwords, and verification codes.
 
-## State and scope
+### State and scope
 
 This starter runs with one personal WhatsApp agent and one Menta account on one machine. The worker must have sole use of the WhatsApp API key for polling. It skips the WhatsApp backlog on the first poll and resumes from the persisted offset on later restarts.
 

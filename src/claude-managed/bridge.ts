@@ -1,0 +1,456 @@
+import { whatsapp, WhatsAppError, type InboundMessage } from '../whatsapp.ts';
+import { anthropicStatus, managedAgents, replyEvents } from './managed.ts';
+
+export type Settings = {
+  WHATSAPP_API_KEY: string;
+  ANTHROPIC_API_KEY: string;
+  AGENT_ID?: string;
+  ENVIRONMENT_ID?: string;
+  VAULT_ID?: string;
+};
+
+type Storage = {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+  getAlarm(): Promise<number | null>;
+  setAlarm(time: number): Promise<void>;
+};
+
+type State = {
+  startedAt: number;
+  offset: number;
+  lastPollTime?: number;
+  lastError?: string;
+  pollAfter?: number;
+  sendAfter?: number;
+  typingAfter?: number;
+  agent?: string;
+  recipient?: InboundMessage;
+  batch?: { offset: number; messages: InboundMessage[]; position: number };
+  handoff?: { session: string; page?: string };
+  agentId?: string;
+  environmentId?: string;
+  sessionId?: string;
+  sessionEnded?: boolean;
+  running?: boolean;
+  lastHandoffAt?: number;
+  cursor?: { time: string; ids: string[] };
+  lastRelayedEventId?: string;
+  outbox?: { eventId: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
+};
+
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+const referenceFor = (id: string) => 'WhatsApp delivery reference: ' + id;
+const POLL_INTERVAL = 4200;
+const SEND_INTERVAL = 5200;
+const TYPING_INTERVAL = 20_000;
+const CYCLE_LENGTH = 10 * 60_000;
+const MAX_SUBREQUESTS = 44;
+const pollSignal = new AbortController().signal;
+class CycleEnded extends Error {}
+class StorageFailure extends Error {}
+
+export function splitWhatsAppText(text: string) {
+  const chunks: string[] = [];
+  const limit = 4096;
+  while (text.length > limit) {
+    let end = limit;
+    const previous = text.charCodeAt(end - 1);
+    if (previous >= 0xd800 && previous <= 0xdbff) end--;
+    // Prefer whitespace near the boundary so links and words usually stay intact.
+    const window = text.slice(0, end);
+    const boundary = Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
+    if (boundary > end - 512) end = boundary + 1;
+    chunks.push(text.slice(0, end));
+    text = text.slice(end);
+  }
+  if (text) chunks.push(text);
+  return chunks;
+}
+
+export class Bridge {
+  private state!: State;
+  private active = false;
+  private wakeEventsAt = 0;
+  private storage: Storage;
+  private settings: Settings;
+  private fetcher: typeof fetch;
+
+  constructor(storage: Storage, settings: Settings, fetcher: typeof fetch = (input, init) => fetch(input, init)) {
+    this.storage = storage;
+    this.settings = settings;
+    this.fetcher = fetcher;
+  }
+
+  async load() {
+    this.state = await this.storage.get<State>('bridge') ?? { offset: 0, startedAt: Date.now() };
+  }
+
+  private async save() {
+    try {
+      await this.storage.put('bridge', this.state);
+    } catch (cause) {
+      throw new StorageFailure('Durable storage write failed', { cause });
+    }
+  }
+
+  status() {
+    return {
+      offset: this.state.offset,
+      sessionId: this.state.sessionId ?? null,
+      lastPollTime: this.state.lastPollTime ? new Date(this.state.lastPollTime).toISOString() : null,
+      lastError: this.state.lastError ?? null,
+    };
+  }
+
+  async arm() {
+    if (!this.active && await this.storage.getAlarm() === null) {
+      await this.storage.setAlarm(Date.now());
+    }
+  }
+
+  private async record(message: string) {
+    if (message !== this.state.lastError) console.warn(message);
+    this.state.lastError = message;
+    await this.save();
+  }
+
+  async alarm(length = CYCLE_LENGTH) {
+    if (this.active) return;
+    this.active = true;
+    let rearmIn = 0;
+    try {
+      await this.load();
+      if (!this.settings.WHATSAPP_API_KEY?.trim() || !this.settings.ANTHROPIC_API_KEY?.trim()) {
+        await this.record('Set WHATSAPP_API_KEY and ANTHROPIC_API_KEY.');
+        rearmIn = 60_000;
+        return;
+      }
+      const until = Date.now() + length;
+      let requestsLeft = MAX_SUBREQUESTS;
+      let stop = false;
+      const canRun = () => !stop && requestsLeft > 0 && Date.now() < until;
+      const fetcher: typeof fetch = (input, init) => {
+        if (!canRun()) throw new CycleEnded();
+        requestsLeft--;
+        return this.fetcher(input, { ...init, redirect: 'error' });
+      };
+      const wa = whatsapp(this.settings.WHATSAPP_API_KEY, fetcher);
+      const claude = managedAgents(this.settings.ANTHROPIC_API_KEY, fetcher);
+      await this.ensureSession(claude);
+
+      const run = async (lane: () => Promise<void>) => {
+        try {
+          await lane();
+        } catch (error) {
+          stop = true;
+          if (error instanceof StorageFailure) throw error;
+          if (!budgetEnded(error)) {
+            rearmIn = 30_000;
+            await this.record(serviceError('Bridge', error));
+          }
+        }
+      };
+
+      // Both lanes share the subrequest budget, but a long poll never delays relaying replies.
+      const settled = await Promise.allSettled([
+        run(() => this.receive(wa, claude, canRun)),
+        run(() => this.relay(wa, claude, canRun)),
+      ]);
+      for (const result of settled) {
+        if (result.status === 'rejected') throw result.reason;
+      }
+    } catch (error) {
+      if (error instanceof StorageFailure) throw error;
+      if (!budgetEnded(error)) {
+        rearmIn = 60_000;
+        await this.record(serviceError('Managed Agents setup', error));
+      }
+    } finally {
+      try {
+        await this.storage.setAlarm(Date.now() + rearmIn);
+      } finally {
+        this.active = false;
+      }
+    }
+  }
+
+  private async ensureSession(claude: ReturnType<typeof managedAgents>) {
+    const s = this.state;
+    if (s.handoff || s.outbox || (s.sessionId && !s.sessionEnded)) return;
+    const agent = this.settings.AGENT_ID?.trim() || s.agentId;
+    if (!agent) {
+      s.agentId = await claude.createAgent();
+      await this.save();
+    }
+    const environment = this.settings.ENVIRONMENT_ID?.trim() || s.environmentId;
+    if (!environment) {
+      s.environmentId = await claude.createEnvironment();
+      await this.save();
+    }
+    s.sessionId = await claude.createSession(
+      agent ?? s.agentId!, environment ?? s.environmentId!, this.settings.VAULT_ID?.trim(),
+    );
+    s.sessionEnded = false;
+    s.running = false;
+    delete s.cursor;
+    delete s.lastRelayedEventId;
+    await this.save();
+  }
+
+  private async receive(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>, canRun: () => boolean) {
+    const s = this.state;
+    let failures = 0;
+    while (canRun() && (!s.sessionEnded || s.handoff)) {
+      if (s.batch) {
+        try {
+          const message = s.batch.messages[s.batch.position];
+          if (message) {
+            const reference = referenceFor(message.id);
+            if (s.handoff) {
+              if (!await this.reconcile(claude, reference)) {
+                await pause(5000);
+                continue;
+              }
+            } else {
+              s.handoff = { session: s.sessionId! };
+              await this.save();
+              if (!canRun()) {
+                delete s.handoff;
+                await this.save();
+                return;
+              }
+              try {
+                await claude.send(s.sessionId!, reference, message.text!.body);
+              } catch (error) {
+                const status = anthropicStatus(error);
+                if (status === 404 || status === 410) s.sessionEnded = true;
+                // A 4xx rejection (except timeout) confirms no input was accepted.
+                if (status && status >= 400 && status < 500 && status !== 408) delete s.handoff;
+                else if (budgetEnded(error)) delete s.handoff;
+                throw error;
+              }
+            }
+            s.batch.position++;
+            delete s.handoff;
+            s.recipient = message;
+            s.running = true;
+            s.lastHandoffAt = Date.now();
+            this.wakeEventsAt = 0;
+            await this.save();
+          } else {
+            // WhatsApp gives one cursor for the whole batch. Advance only after its text inputs are accepted.
+            s.offset = s.batch.offset;
+            delete s.batch;
+            await this.save();
+          }
+          failures = 0;
+        } catch (error) {
+          if (error instanceof StorageFailure) throw error;
+          if (budgetEnded(error)) {
+            await this.save();
+            return;
+          }
+          failures++;
+          await this.record(serviceError(s.handoff ? 'Unconfirmed Managed Agents input' : 'Managed Agents input', error));
+          await pause(backoff(failures));
+        }
+        continue;
+      }
+
+      if (Date.now() < (s.pollAfter ?? 0)) {
+        await pause(Math.min(1000, s.pollAfter! - Date.now()));
+        continue;
+      }
+      s.lastPollTime = Date.now();
+      // If a redeploy interrupts fetch, allow the old request to expire before opening another.
+      s.pollAfter = s.lastPollTime + 42_000;
+      await this.save();
+      if (!canRun()) return;
+      try {
+        const batch = await wa.updates(s.offset, pollSignal);
+        s.pollAfter = s.lastPollTime + POLL_INTERVAL;
+        if (batch) {
+          if (s.agent && s.agent !== batch.agent) {
+            await this.record('This Worker belongs to a different WhatsApp agent.');
+            return;
+          }
+          s.agent = batch.agent;
+          const messages = batch.messages.filter(message =>
+            message.type === 'text' && message.text?.body.trim() &&
+            Number(message.timestamp) >= Math.floor(s.startedAt / 1000),
+          );
+          if (messages.length) s.batch = { offset: batch.offset, messages, position: 0 };
+          else s.offset = batch.offset;
+        }
+        await this.save();
+        failures = 0;
+      } catch (error) {
+        if (error instanceof StorageFailure) throw error;
+        if (budgetEnded(error)) return;
+        failures++;
+        const retryAfter = error instanceof WhatsAppError
+          ? Math.max(error.retryAfter ?? 0, error.status === 409 ? 30_000 : 0) : 42_000;
+        s.pollAfter = Date.now() + Math.max(backoff(failures), retryAfter);
+        await this.record(serviceError('WhatsApp polls', error));
+      }
+    }
+  }
+
+  private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string) {
+    const attempt = this.state.handoff!;
+    // Queued inputs have no processed_at timestamp, so a time filter could hide them.
+    const page = await claude.events(attempt.session, ['user.message'], undefined, attempt.page);
+    if (page.data.some(event => event.type === 'user.message' &&
+        event.content[0]?.type === 'text' && event.content[0].text === reference)) return true;
+    attempt.page = page.next_page ?? undefined;
+    await this.record('Unconfirmed Managed Agents input: waiting for the delivery reference in session history.');
+    return false;
+  }
+
+  private async relay(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>, canRun: () => boolean) {
+    const s = this.state;
+    while (canRun() && (!s.sessionEnded || s.outbox)) {
+      if (s.running && s.recipient && Date.now() >= (s.typingAfter ?? 0)) {
+        s.typingAfter = Date.now() + TYPING_INTERVAL;
+        await this.save();
+        try {
+          await wa.read(s.recipient, pollSignal);
+        } catch (error) {
+          if (budgetEnded(error)) return;
+          const retryAfter = error instanceof WhatsAppError ? error.retryAfter ?? 0 : 0;
+          s.typingAfter = Math.max(s.typingAfter, Date.now() + retryAfter);
+          await this.save();
+        }
+      }
+      if (s.outbox) {
+        await this.sendChunk(wa, canRun);
+        continue;
+      }
+      if (Date.now() < this.wakeEventsAt) {
+        await pause(1000);
+        continue;
+      }
+      let pageToken: string | undefined;
+      const scanSince = s.cursor?.time;
+      do {
+        let page;
+        try {
+          page = await claude.events(s.sessionId!, replyEvents, scanSince, pageToken);
+        } catch (error) {
+          if (budgetEnded(error)) return;
+          const status = anthropicStatus(error);
+          if (status === 404 || status === 410) {
+            s.sessionEnded = true;
+            s.running = false;
+          }
+          await this.record(serviceError('Managed Agents events', error));
+          break;
+        }
+        for (const event of page.data) {
+          if (!canRun()) return;
+          if (s.cursor && (event.processed_at! < s.cursor.time ||
+              (event.processed_at === s.cursor.time && s.cursor.ids.includes(event.id)))) continue;
+          if (event.type === 'agent.message' && s.recipient) {
+            const text = event.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
+            if (text) s.outbox = { eventId: event.id, chunks: splitWhatsAppText(text), position: 0 };
+          } else if (event.type === 'session.status_running') {
+            s.running = true;
+          } else if (event.type === 'session.status_idle' || event.type === 'session.status_terminated') {
+            s.running = false;
+            s.sessionEnded = event.type === 'session.status_terminated';
+            if (event.type === 'session.status_idle' && event.stop_reason.type === 'requires_action') {
+              await this.record('Managed Agents requires_action: check MCP tool permissions and the pending confirmation.');
+            }
+          } else if (event.type === 'session.error') {
+            await this.record('Managed Agents session error: ' + event.error.type);
+          }
+          if (event.processed_at) {
+            if (s.cursor?.time === event.processed_at) s.cursor.ids.push(event.id);
+            else s.cursor = { time: event.processed_at, ids: [event.id] };
+          }
+          if (s.outbox) {
+            // Commit the event cursor and its unsent text together before any external send.
+            await this.save();
+            while (s.outbox && canRun()) await this.sendChunk(wa, canRun);
+            if (!canRun()) return;
+          }
+          await this.save();
+        }
+        pageToken = page.next_page ?? undefined;
+      } while (pageToken && canRun() && !s.sessionEnded);
+      const recentInput = Date.now() - (s.lastHandoffAt ?? 0) < 60_000;
+      this.wakeEventsAt = Date.now() + (s.running || s.handoff || recentInput ? 4000 : 40_000);
+    }
+  }
+
+  private async sendChunk(wa: ReturnType<typeof whatsapp>, canRun: () => boolean) {
+    const s = this.state;
+    const outbox = s.outbox!;
+    if (outbox.sending) {
+      outbox.sending = false;
+      outbox.position++;
+      outbox.failures = 0;
+      await this.record('WhatsApp reply delivery unknown after restart. That chunk was not replayed.');
+    }
+    if (outbox.position >= outbox.chunks.length) {
+      s.lastRelayedEventId = outbox.eventId;
+      delete s.outbox;
+      await this.save();
+      return;
+    }
+    if (Date.now() < (s.sendAfter ?? 0)) {
+      await pause(Math.min(1000, s.sendAfter! - Date.now()));
+      return;
+    }
+    outbox.sending = true;
+    s.sendAfter = Date.now() + SEND_INTERVAL;
+    await this.save();
+    if (!canRun()) {
+      outbox.sending = false;
+      await this.save();
+      return;
+    }
+    try {
+      await wa.send(s.recipient!.from, outbox.chunks[outbox.position], pollSignal);
+      outbox.position++;
+      outbox.failures = 0;
+      await this.saveSendOutcome();
+    } catch (error) {
+      if (error instanceof StorageFailure) throw error;
+      if (budgetEnded(error)) {
+        await this.saveSendOutcome();
+        return;
+      }
+      if (error instanceof WhatsAppError && (error.canRetrySend || error.status === 401 ||
+          (error.status === 400 && error.apiCode === 100))) {
+        outbox.failures = (outbox.failures ?? 0) + 1;
+        s.sendAfter = Date.now() + Math.max(backoff(outbox.failures), SEND_INTERVAL, error.retryAfter ?? 0);
+      } else {
+        outbox.position++;
+        outbox.failures = 0;
+      }
+      outbox.sending = false;
+      await this.record(serviceError('WhatsApp reply', error));
+    }
+  }
+
+  private async saveSendOutcome() {
+    this.state.outbox!.sending = false;
+    await this.save();
+  }
+}
+
+function backoff(failures: number) {
+  return Math.min(5000 * 2 ** Math.min(failures - 1, 4), 60_000);
+}
+
+function serviceError(operation: string, error: unknown) {
+  const status = error instanceof WhatsAppError ? error.status : anthropicStatus(error);
+  return operation + ': ' + (status ? 'HTTP ' + status : 'request failed');
+}
+
+function budgetEnded(error: unknown) {
+  // Anthropic wraps a fetch rejection in APIConnectionError.
+  return error instanceof CycleEnded || (error instanceof Error && error.cause instanceof CycleEnded);
+}

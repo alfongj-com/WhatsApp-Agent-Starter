@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "whatsapp-agent-starter",
+  "main": "src/claude-managed/worker.ts",
+  "compatibility_date": "2026-12-07",
+  "secrets": {
+    "required": ["WHATSAPP_API_KEY", "ANTHROPIC_API_KEY"]
+  },
+  "vars": {
+    "AGENT_ID": "",
+    "ENVIRONMENT_ID": "",
+    "VAULT_ID": ""
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BRIDGE", "class_name": "WhatsAppBridge" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WhatsAppBridge"] }],
+  "triggers": { "crons": ["*/5 * * * *"] }
+}

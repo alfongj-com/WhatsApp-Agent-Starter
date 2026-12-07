@@ -5,6 +5,7 @@ const messageSchema = z.object({
   id: z.string().min(1),
   from: z.string().startsWith('user:'),
   type: z.string(),
+  timestamp: z.string().optional(),
   text: z.object({ body: z.string() }).optional(),
 }).refine(message => message.type !== 'text' || message.text !== undefined);
 
@@ -20,12 +21,14 @@ export type InboundMessage = z.infer<typeof messageSchema>;
 
 export class WhatsAppError extends Error {
   readonly status: number;
+  readonly apiCode: number | undefined;
   readonly retryAfter: number | undefined;
   readonly canRetrySend: boolean;
 
   constructor(status: number, code: number | undefined, retryAfter: string | null) {
     super('WhatsApp HTTP ' + status);
     this.status = status;
+    this.apiCode = code;
     if (retryAfter !== null) {
       const seconds = Number(retryAfter);
       const milliseconds = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
@@ -45,7 +48,7 @@ export function whatsapp(key: string, fetcher = fetch) {
       redirect: 'error',
     });
     if (response.ok) return response;
-    const payload = await response.json().catch(() => null);
+    const payload = await response.json().catch(() => null) as { error?: { code?: number } } | null;
     throw new WhatsAppError(response.status, payload?.error?.code, response.headers.get('Retry-After'));
   }
 
@@ -65,11 +68,16 @@ export function whatsapp(key: string, fetcher = fetch) {
         typing_indicator: { type: 'text' },
       });
     },
-    async reply(message: InboundMessage, text: string, signal: AbortSignal) {
-      await request('/messages', signal, {
-        messaging_product: 'whatsapp', to: message.from, type: 'text', text: { body: text },
-        context: { message_id: message.id },
-      });
+    reply(message: InboundMessage, text: string, signal: AbortSignal) {
+      return send(message.from, text, signal, message.id);
     },
+    send,
   };
+
+  async function send(to: string, text: string, signal: AbortSignal, quote?: string) {
+    await request('/messages', signal, {
+      messaging_product: 'whatsapp', to, type: 'text', text: { body: text },
+      ...(quote ? { context: { message_id: quote } } : {}),
+    });
+  }
 }
