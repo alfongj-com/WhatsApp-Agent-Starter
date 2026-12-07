@@ -17,7 +17,7 @@ Try “Check the status of my recent Menta orders.” To start a checkout, send 
 
 ### State and scope
 
-This starter runs with one personal WhatsApp agent and one Menta account on one machine. The worker must have sole use of the WhatsApp API key for polling. It skips the WhatsApp backlog on the first poll and resumes from the persisted offset on later restarts.
+This starter runs with one personal WhatsApp agent and one Menta account on one machine. The worker must have sole use of the WhatsApp API key for polling. On first launch it scans retained updates in batches and skips messages older than startup. A large backlog can delay the first reply. Later restarts resume from the persisted offset.
 
 Keep `APP_DATA_DIR` on local persistent storage. The setup server and poller share it, and the poller holds a SQLite process lock in that directory. OAuth credentials, queued messages, and recent chat context are encrypted using `APP_STORAGE_KEY`. Stop the poller before reconnecting a Menta account. If you switch accounts or WhatsApp agents, use a fresh data directory.
 
