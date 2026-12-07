@@ -30,6 +30,7 @@ test('forwards messages, relays replies, and retains the same session and cursor
   const { promise: pollEntered, resolve: startedPoll } = Promise.withResolvers<void>();
   const { promise: pollReleased, resolve: releasePoll } = Promise.withResolvers<void>();
   const { promise: inputAccepted, resolve: accepted } = Promise.withResolvers<void>();
+  const { promise: replyDelivered, resolve: delivered } = Promise.withResolvers<void>();
   const calls = { polls: 0, inputs: 0, replies: 0, agents: 0, environments: 0, sessions: 0 };
   const eventTime = new Date().toISOString();
   const fetcher: typeof fetch = async (input, init) => {
@@ -54,6 +55,7 @@ test('forwards messages, relays replies, and retains the same session and cursor
         const message = await request.json() as { to: string; text: { body: string } };
         assert.deepEqual([message.to, message.text.body], ['user:1', 'Hello from Claude']);
         calls.replies++;
+        delivered();
       } else {
         assert.ok(url.pathname.endsWith('/statuses'));
       }
@@ -87,6 +89,8 @@ test('forwards messages, relays replies, and retains the same session and cursor
           }] });
           calls.inputs++;
           accepted();
+          // Claude can publish a response while events.send is still in flight.
+          await replyDelivered;
           return Response.json({ data: [] });
         }
         await inputAccepted;
