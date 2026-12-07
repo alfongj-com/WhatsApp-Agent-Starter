@@ -28,7 +28,7 @@ type State = {
   agent?: string;
   recipient?: InboundMessage;
   batch?: { offset: number; messages: InboundMessage[]; position: number };
-  handoff?: { session: string; page?: string };
+  handoff?: { session: string; page?: string; scanningEndedSession?: boolean };
   agentId?: string;
   environmentId?: string;
   sessionId?: string;
@@ -221,7 +221,7 @@ export class Bridge {
               }
               const result = await this.reconcile(claude, reference);
               if (result === 'pending') {
-                await pause(5000);
+                if (!s.sessionEnded) await pause(5000);
                 continue;
               }
               unavailable = result === 'unavailable';
@@ -319,6 +319,11 @@ export class Bridge {
 
   private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string): Promise<'accepted' | 'pending' | 'unavailable'> {
     const attempt = this.state.handoff!;
+    if (this.state.sessionEnded && !attempt.scanningEndedSession) {
+      // Earlier pages may predate acceptance. Read the ended session from the beginning.
+      delete attempt.page;
+      attempt.scanningEndedSession = true;
+    }
     // Queued inputs have no processed_at timestamp, so a time filter could hide them.
     let page;
     try {
@@ -332,7 +337,7 @@ export class Bridge {
     if (page.data.some(event => event.type === 'user.message' &&
         event.content[0]?.type === 'text' && event.content[0].text === reference)) return 'accepted';
     attempt.page = page.next_page ?? undefined;
-    if (this.state.sessionEnded && !attempt.page) return 'unavailable';
+    if (attempt.scanningEndedSession && !attempt.page) return 'unavailable';
     await this.record('Unconfirmed Managed Agents input: waiting for the delivery reference in session history.');
     return 'pending';
   }

@@ -226,6 +226,59 @@ for (const historyGone of [false, true]) {
   });
 }
 
+test('rescans history after termination when an earlier read did not see the accepted input', async () => {
+  const storage = inMemoryStorage();
+  const time = Date.now();
+  const { promise: terminated, resolve: sawTermination } = Promise.withResolvers<void>();
+  const put = storage.put;
+  storage.put = async (key, value) => {
+    await put(key, value);
+    if (key === 'bridge' && (value as { sessionEnded?: boolean }).sessionEnded) sawTermination();
+  };
+  await storage.put('bridge', {
+    startedAt: time, sessionId: 'session_old', offset: 5, pollAfter: time + 30_000,
+    agentId: 'agent_fixture', environmentId: 'env_fixture',
+    batch: { offset: 6, position: 0, messages: [
+      { id: 'wamid.accepted', type: 'text', from: 'user:1', text: { body: 'Check out this item' } },
+    ] },
+    handoff: { session: 'session_old', page: 'before_termination' },
+  });
+  const historyPages: (string | null)[] = [];
+  const unexpectedPosts: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname === '/v1/sessions') return Response.json({ id: 'session_new' });
+    if (request.method !== 'GET') {
+      unexpectedPosts.push(url.pathname);
+      return Response.json({});
+    }
+    if (url.pathname.endsWith('/session_new/events')) return Response.json({ data: [], next_page: null });
+    assert.equal(url.pathname, '/v1/sessions/session_old/events');
+    if (!url.searchParams.getAll('types[]').includes('user.message')) {
+      return Response.json({ data: [{
+        id: 'terminated', type: 'session.status_terminated', processed_at: new Date(time).toISOString(),
+      }], next_page: null });
+    }
+    historyPages.push(url.searchParams.get('page'));
+    if (historyPages.length === 1) {
+      await terminated;
+      return Response.json({ data: [], next_page: null });
+    }
+    return Response.json({ data: [{
+      id: 'accepted', type: 'user.message', content: [{ type: 'text', text: 'WhatsApp delivery reference: wamid.accepted' }],
+    }], next_page: null });
+  };
+  await new Bridge(storage, settings, fetcher).alarm(1000);
+  const restarted = new Bridge(storage, settings, fetcher);
+  await restarted.alarm(250);
+  await restarted.alarm(250);
+  assert.deepEqual(historyPages, ['before_termination', null]);
+  assert.deepEqual(unexpectedPosts, []);
+  assert.equal(restarted.status().sessionId, 'session_new');
+  assert.equal(restarted.status().offset, 6);
+});
+
 test('relays a single notice when Claude exhausts its turn retries', async () => {
   const storage = inMemoryStorage();
   const time = Date.now();
