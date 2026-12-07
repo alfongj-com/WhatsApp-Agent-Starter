@@ -56,8 +56,8 @@ export function whatsapp(key: string, fetcher = fetch) {
   }
 
   return {
-    async updates(offset: number | undefined, signal: AbortSignal) {
-      const query = new URLSearchParams({ timeout: '25', limit: '10' });
+    async updates(offset: number | undefined, signal: AbortSignal, limit = 10) {
+      const query = new URLSearchParams({ timeout: '25', limit: String(limit) });
       if (offset !== undefined) query.set('offset', String(offset));
       const response = await request('/updates?' + query, signal);
       if (response.status === 204) return;

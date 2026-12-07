@@ -43,7 +43,7 @@ try {
       if (state.inbox.length === 0) {
         await sleep(Math.max(0, nextPollAt - Date.now()), undefined, { signal });
         nextPollAt = Date.now() + 4200;
-        const batch = await client.updates(state.offset, signal);
+        const batch = await client.updates(state.offset, signal, 100);
         if (batch) {
           enqueueBatch(state, batch);
           await save();
