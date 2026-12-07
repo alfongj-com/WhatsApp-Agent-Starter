@@ -1,6 +1,6 @@
 import type { ModelMessage } from 'ai';
 import type { InboundMessage } from './whatsapp.ts';
-import { WhatsAppError } from './whatsapp.ts';
+import { WhatsAppError, WhatsAppRequestNotStarted } from './whatsapp.ts';
 
 type Phase = 'new' | 'processing' | 'ready' | 'sending';
 export type InboxItem = { message: InboundMessage; phase: Phase; reply?: string };
@@ -59,8 +59,9 @@ export async function processNext(
     try {
       await send(message, item.reply);
     } catch (error) {
-      if (error instanceof WhatsAppError && (error.canRetrySend || [401, 403].includes(error.status) ||
-          (error.status === 400 && error.apiCode === 100))) {
+      if (error instanceof WhatsAppRequestNotStarted ||
+          (error instanceof WhatsAppError && (error.canRetrySend || [401, 403].includes(error.status) ||
+            (error.status === 400 && error.apiCode === 100)))) {
         item.phase = 'ready';
         await save();
         throw error;
