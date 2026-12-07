@@ -1,6 +1,6 @@
 # WhatsApp Agent Starter
 
-A starter for connecting a personal WhatsApp agent to an AI assistant.
+A sample personal WhatsApp agent that can securely buy things for you and check your orders through Menta. You sign in to Menta and review any required approvals on Menta’s site.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alfongj-com/WhatsApp-Agent-Starter)
 
@@ -27,7 +27,7 @@ Both backends use the same WhatsApp API client to long-poll the WhatsApp Agent P
 
 | Poller host | Agent backend | Menta setup | Guide |
 | --- | --- | --- | --- |
-| **Cloudflare Workers** with a Durable Object | **Claude Managed Agents**, with the conversation stored by Claude | Optional. Configure the MCP server on your Claude agent and authorize it through Claude Vault. Two API keys are enough for a text assistant. | [Deploy to Cloudflare](src/claude-managed/README.md) |
+| **Cloudflare Workers** with a Durable Object | **Claude Managed Agents**, with the conversation stored by Claude | Deploy with two API keys, then ask to shop in WhatsApp and follow the Menta sign-in link. | [Deploy to Cloudflare](src/claude-managed/README.md) |
 | **Local machine or always-on Node.js host** with persistent disk | **Vercel AI SDK** using Vercel AI Gateway, with state on the Node host | Required. Connect Menta through the local OAuth setup page. | [Run the Node.js starter](#getting-started) |
 
 These are the two integrations shipped here. The Node.js starter uses Vercel AI SDK as a library and needs a long-running process. A Vercel deployment would need a Daemon and durable state, which this starter does not configure. Claude Managed Agents runs the agent session, while Cloudflare runs its WhatsApp poller.

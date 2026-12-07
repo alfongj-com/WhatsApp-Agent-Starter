@@ -5,5 +5,5 @@
     "types": ["@cloudflare/workers-types"]
   },
   "include": ["src/claude-managed/**/*.ts", "src/whatsapp.ts"],
-  "exclude": []
+  "exclude": ["src/claude-managed/deploy.ts"]
 }

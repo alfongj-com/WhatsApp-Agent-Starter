@@ -8,13 +8,11 @@ import type {
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { readData, writeData } from './storage.ts';
+import { mentaEndpoint as endpoint, mentaIssuer, mentaResourceMetadata as resourceMetadataUrl, mentaScope as scope } from '../menta-config.ts';
 
-const endpoint = 'https://menta.crossmint.com/mcp';
-const resourceMetadataUrl = new URL('https://menta.crossmint.com/.well-known/oauth-protected-resource/mcp');
-const mentaOrigins = new Set(['https://menta.crossmint.com', 'https://login.menta.crossmint.com']);
+const mentaOrigins = new Set([new URL(endpoint).origin, mentaIssuer]);
 const credentialFile = 'menta.enc';
 export const setupOrigin = 'http://127.0.0.1:4147';
-const scope = 'commerce:invoke offline_access';
 
 type Credentials = {
   client?: OAuthClientInformationMixed;

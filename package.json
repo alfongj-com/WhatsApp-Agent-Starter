@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "deploy": "node src/claude-managed/deploy.ts",
     "setup": "node --env-file-if-exists=.env src/vercel-ai/setup.ts",
     "poll": "node --env-file-if-exists=.env src/vercel-ai/poll.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
