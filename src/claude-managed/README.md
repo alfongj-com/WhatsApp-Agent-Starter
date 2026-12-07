@@ -54,6 +54,8 @@ npm run deploy -- --secrets-file .dev.vars
 
 Remove the local secrets file after deployment. Use `npm run deploy` for subsequent releases. To deploy directly with `npx wrangler deploy`, open `/status` on the Worker once after deployment to enable links from WhatsApp. Keep the Worker name and Durable Object binding and migration in place to preserve the conversation.
 
+The Wrangler config applies Durable Object code updates immediately so the Worker can call new Durable Object methods as soon as it deploys. A redeploy can restart the active alarm. The bridge resumes with the stored WhatsApp offset and Claude session.
+
 ### Add or rotate secrets in Cloudflare
 
 1. Open **Workers & Pages** in the Cloudflare dashboard and select your Worker. [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages)

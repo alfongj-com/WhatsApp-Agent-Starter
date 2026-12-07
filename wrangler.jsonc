@@ -10,6 +10,7 @@
   },
   "keep_vars": true,
   "durable_objects": {
+    "code_update_strategy": { "mode": "immediate" },
     "bindings": [{ "name": "BRIDGE", "class_name": "WhatsAppBridge" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WhatsAppBridge"] }],
