@@ -37,7 +37,7 @@ type State = {
   lastHandoffAt?: number;
   cursor?: { time: string; ids: string[] };
   lastRelayedEventId?: string;
-  outbox?: { eventId: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
+  outbox?: { eventId?: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
 };
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -208,13 +208,21 @@ export class Bridge {
           const message = s.batch.messages[s.batch.position];
           if (message) {
             const reference = referenceFor(message.id);
+            let unavailable = false;
             // Claude can finish before the send or reconciliation returns.
             s.recipient = message;
             if (s.handoff) {
-              if (!await this.reconcile(claude, reference)) {
+              if (s.sessionEnded && s.outbox) {
+                await pause(1000);
+                continue;
+              }
+              const result = await this.reconcile(claude, reference);
+              if (result === 'pending') {
                 await pause(5000);
                 continue;
               }
+              unavailable = result === 'unavailable';
+              if (unavailable && s.outbox) continue;
             } else {
               s.handoff = { session: s.sessionId! };
               await this.save();
@@ -236,12 +244,19 @@ export class Bridge {
             }
             s.batch.position++;
             delete s.handoff;
-            s.running = true;
-            s.lastHandoffAt = Date.now();
-            this.wakeEventsAt = 0;
-            await this.save();
+            if (unavailable) {
+              s.outbox = { chunks: [
+                'The previous session ended before I could confirm your last request. If it involved a checkout, ask me to check its status before trying again.',
+              ], position: 0 };
+              await this.record('Unconfirmed Managed Agents input: the session ended before delivery could be confirmed.');
+            } else {
+              s.running = !s.sessionEnded;
+              s.lastHandoffAt = Date.now();
+              this.wakeEventsAt = 0;
+              await this.save();
+            }
           } else {
-            // WhatsApp gives one cursor for the whole batch. Advance only after its text inputs are accepted.
+            // Advance only when every input is accepted or has a durable failure notice.
             s.offset = s.batch.offset;
             delete s.batch;
             await this.save();
@@ -299,15 +314,24 @@ export class Bridge {
     }
   }
 
-  private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string) {
+  private async reconcile(claude: ReturnType<typeof managedAgents>, reference: string): Promise<'accepted' | 'pending' | 'unavailable'> {
     const attempt = this.state.handoff!;
     // Queued inputs have no processed_at timestamp, so a time filter could hide them.
-    const page = await claude.events(attempt.session, ['user.message'], undefined, attempt.page);
+    let page;
+    try {
+      page = await claude.events(attempt.session, ['user.message'], undefined, attempt.page);
+    } catch (error) {
+      const status = anthropicStatus(error);
+      if (status !== 404 && status !== 410) throw error;
+      this.state.sessionEnded = true;
+      return 'unavailable';
+    }
     if (page.data.some(event => event.type === 'user.message' &&
-        event.content[0]?.type === 'text' && event.content[0].text === reference)) return true;
+        event.content[0]?.type === 'text' && event.content[0].text === reference)) return 'accepted';
     attempt.page = page.next_page ?? undefined;
+    if (this.state.sessionEnded && !attempt.page) return 'unavailable';
     await this.record('Unconfirmed Managed Agents input: waiting for the delivery reference in session history.');
-    return false;
+    return 'pending';
   }
 
   private async relay(wa: ReturnType<typeof whatsapp>, claude: ReturnType<typeof managedAgents>, canRun: () => boolean) {
@@ -396,7 +420,7 @@ export class Bridge {
       await this.record('WhatsApp reply delivery unknown after restart. That chunk was not replayed.');
     }
     if (outbox.position >= outbox.chunks.length) {
-      s.lastRelayedEventId = outbox.eventId;
+      if (outbox.eventId) s.lastRelayedEventId = outbox.eventId;
       delete s.outbox;
       await this.save();
       return;

@@ -169,6 +169,51 @@ test('recognizes an uncertain input already recorded by Anthropic without resend
   assert.equal((await storage.get<{ handoff?: unknown }>('bridge'))?.handoff, undefined);
 });
 
+for (const historyGone of [false, true]) {
+  test(`recovers an uncertain input when the old session history is ${historyGone ? 'unavailable' : 'missing its delivery reference'}`, async () => {
+    const storage = inMemoryStorage();
+    const time = Date.now();
+    await storage.put('bridge', {
+      startedAt: time, sessionId: 'session_old', sessionEnded: !historyGone, offset: 5, pollAfter: time + 30_000,
+      agentId: 'agent_fixture', environmentId: 'env_fixture',
+      batch: { offset: 6, position: 0, messages: [
+        { id: 'wamid.uncertain', type: 'text', from: 'user:1', text: { body: 'Check out this item' } },
+      ] },
+      handoff: { session: 'session_old' },
+    });
+    const notices: string[] = [];
+    const inputs: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/messages')) {
+        const reply = await request.json() as { to: string; text: { body: string } };
+        assert.equal(reply.to, 'user:1');
+        notices.push(reply.text.body);
+        return Response.json({});
+      }
+      if (request.method === 'POST' && path.endsWith('/events')) {
+        inputs.push(path);
+        return Response.json({});
+      }
+      if (path === '/v1/sessions') return Response.json({ id: 'session_new' });
+      if (path.endsWith('/session_old/events') && historyGone) return Response.json({}, { status: 410 });
+      assert.ok(path.endsWith('/events'));
+      return Response.json({ data: [], next_page: null });
+    };
+    const worker = new Bridge(storage, settings, fetcher);
+    await worker.alarm(250);
+    const restarted = new Bridge(storage, settings, fetcher);
+    await restarted.alarm(250);
+    await restarted.alarm(250);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /could confirm your last request/);
+    assert.deepEqual(inputs, []);
+    assert.equal(restarted.status().sessionId, 'session_new');
+    assert.equal(restarted.status().offset, 6);
+  });
+}
+
 test('persists a cooldown on WhatsApp poll replacement without advancing the offset', async () => {
   const storage = inMemoryStorage();
   await storage.put('bridge', { startedAt: Date.now(), sessionId: 'session_fixture', offset: 11 });
