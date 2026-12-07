@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { processNext, type InboxItem, type PollState } from '../src/inbox.ts';
-import { WhatsAppError } from '../src/whatsapp.ts';
+import { enqueueBatch, processNext, type InboxItem, type PollState } from '../src/inbox.ts';
+import { whatsapp, WhatsAppError, WhatsAppRequestNotStarted } from '../src/whatsapp.ts';
 
 const message = { id: 'wamid.1', from: 'user:1', type: 'text', text: { body: 'Order a book' } };
 const save = async () => {};
@@ -40,4 +40,32 @@ test('a rejected WhatsApp key leaves the reply available after rotation', async 
   const unauthorized = new WhatsAppError(401, undefined, null);
   await assert.rejects(processNext(state, save, noResponse, async () => { throw unauthorized; }), unauthorized);
   assert.equal(state.inbox[0].phase, 'ready');
+});
+
+test('a 400 invalid-token response leaves the saved reply ready to send', async () => {
+  const state = withInbox('ready', 'Checkout started');
+  const client = whatsapp('old-key', async () => Response.json({ error: { code: 100 } }, { status: 400 }));
+  await assert.rejects(processNext(state, save, noResponse, (item, reply) =>
+    client.reply(item, reply, new AbortController().signal)), WhatsAppError);
+  assert.equal(state.inbox[0].phase, 'ready');
+});
+
+test('shutdown before the WhatsApp fetch leaves the saved reply ready to send', async () => {
+  const state = withInbox('ready', 'Checkout started');
+  const controller = new AbortController();
+  controller.abort();
+  const client = whatsapp('fixture', async () => assert.fail('Request must never start'));
+  await assert.rejects(processNext(state, save, noResponse, (item, reply) =>
+    client.reply(item, reply, controller.signal)), WhatsAppRequestNotStarted);
+  assert.equal(state.inbox[0].phase, 'ready');
+});
+
+test('the initial backlog advances the cursor and keeps messages sent since startup', () => {
+  const state: PollState = { startedAt: 100, offset: 0, history: {}, inbox: [] };
+  enqueueBatch(state, { offset: 5, agent: 'agent', messages: [
+    { ...message, id: 'old', timestamp: '99' },
+    { ...message, id: 'new', timestamp: '100' },
+  ] });
+  assert.equal(state.offset, 5);
+  assert.deepEqual(state.inbox.map(item => item.message.id), ['new']);
 });
