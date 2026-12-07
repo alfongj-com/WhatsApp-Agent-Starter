@@ -47,6 +47,7 @@ type State = {
   lastRelayedEventId?: string;
   outbox?: {
     eventId?: string;
+    quoteMessageId?: string;
     chunks: string[];
     position: number;
     sending?: boolean;
@@ -309,11 +310,13 @@ export class Bridge {
             if (uncertain) {
               const reason = uncertain === 'ended' ? 'the session ended' : 'the verification window expired';
               const notice = uncertain === 'ended'
-                ? 'The previous session ended before I could confirm your last request.'
-                : 'I couldn’t confirm that your last request reached the assistant.';
-              s.outbox = { chunks: [
-                notice + ' If it involved a checkout, ask me to check its status before trying again.',
-              ], position: 0 };
+                ? 'The previous session ended before I could confirm delivery of this request.'
+                : 'I couldn’t confirm that this request reached the assistant.';
+              s.outbox = {
+                quoteMessageId: message.id,
+                chunks: [notice + ' If it involved a checkout, ask me to check its status before trying again.'],
+                position: 0,
+              };
               await this.record('Unconfirmed Managed Agents input: ' + reason + ' before delivery could be confirmed.');
             } else {
               s.running = !s.sessionEnded;
@@ -566,7 +569,7 @@ export class Bridge {
       return;
     }
     try {
-      await wa.send(s.recipient!.from, outbox.chunks[outbox.position], pollSignal);
+      await wa.send(s.recipient!.from, outbox.chunks[outbox.position], pollSignal, outbox.quoteMessageId);
       outbox.position++;
       outbox.failures = 0;
       await this.saveSendOutcome();

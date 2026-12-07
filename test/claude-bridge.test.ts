@@ -190,7 +190,7 @@ for (const accepted of [false, true]) {
     const time = Date.now();
     await storage.put('bridge', {
       startedAt: time, sessionId: 'session_fixture', sessionHasMentaInstructions: true, offset: 5,
-      pollAfter: time + 30_000,
+      pollAfter: time + 30_000, sendAfter: time + 500,
       batch: { offset: 6, position: 0, messages: [
         { id: 'wamid.interrupted', type: 'text', from: 'user:1', text: { body: 'Check out this item' } },
         { id: 'wamid.next', type: 'text', from: 'user:1', text: { body: 'Hello' } },
@@ -198,15 +198,16 @@ for (const accepted of [false, true]) {
       handoff: { session: 'session_fixture', page: 'old-page', expiresAt: time - 1 },
     });
     const historyPages: (string | null)[] = [];
-    const notices: string[] = [];
+    const notices: { body: string; quotedId: string }[] = [];
     const inputs: string[] = [];
     const worker = new Bridge(storage, settings, async (input, init) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
       if (url.pathname.endsWith('/statuses')) return Response.json({});
       if (url.pathname.endsWith('/messages')) {
-        const reply = await request.json() as { text: { body: string } };
-        notices.push(reply.text.body);
+        const reply = await request.json() as { text: { body: string }; context: { message_id: string } };
+        assert.deepEqual(inputs, ['WhatsApp delivery reference: wamid.next']);
+        notices.push({ body: reply.text.body, quotedId: reply.context.message_id });
         return Response.json({});
       }
       assert.equal(url.pathname, '/v1/sessions/session_fixture/events');
@@ -230,7 +231,10 @@ for (const accepted of [false, true]) {
     assert.equal(worker.status().offset, 6);
     assert.equal(worker.status().sessionId, 'session_fixture');
     assert.equal(notices.length, accepted ? 0 : 1);
-    if (!accepted) assert.match(notices[0], /couldn’t confirm that your last request reached the assistant/);
+    if (!accepted) {
+      assert.equal(notices[0].quotedId, 'wamid.interrupted');
+      assert.match(notices[0].body, /couldn’t confirm that this request reached the assistant/);
+    }
   });
 }
 
@@ -304,7 +308,7 @@ for (const historyGone of [false, true]) {
     await restarted.alarm(250);
     await restarted.alarm(250);
     assert.equal(notices.length, 1);
-    assert.match(notices[0], /could confirm your last request/);
+    assert.match(notices[0], /could confirm delivery of this request/);
     assert.deepEqual(inputs, []);
     assert.equal(restarted.status().sessionId, 'session_new');
     assert.equal(restarted.status().offset, 6);
