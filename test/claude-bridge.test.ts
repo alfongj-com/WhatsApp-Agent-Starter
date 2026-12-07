@@ -234,6 +234,38 @@ for (const accepted of [false, true]) {
   });
 }
 
+for (const recoveryNoticeQueued of [false, true]) {
+  test(`recovers an interrupted WhatsApp ${recoveryNoticeQueued ? 'delivery notice' : 'reply'} without replaying it`, async () => {
+    const storage = inMemoryStorage();
+    const time = Date.now();
+    await storage.put('bridge', {
+      startedAt: time, sessionId: 'session_fixture', offset: 6, pollAfter: time + 30_000,
+      recipient: { id: 'wamid.fixture', type: 'text', from: 'user:1', text: { body: 'Hello' } },
+      outbox: { eventId: 'reply', chunks: ['Possibly delivered'], position: 0, sending: true, recoveryNoticeQueued },
+    });
+    const messages: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/messages')) {
+        const reply = await request.json() as { to: string; text: { body: string } };
+        assert.equal(reply.to, 'user:1');
+        messages.push(reply.text.body);
+        return Response.json({});
+      }
+      assert.equal(url.pathname, '/v1/sessions/session_fixture/events');
+      return Response.json({ data: [], next_page: null });
+    };
+    await new Bridge(storage, settings, fetcher).alarm(250);
+    await new Bridge(storage, settings, fetcher).alarm(250);
+    const state = await storage.get<{ outbox?: unknown; lastRelayedEventId?: string }>('bridge');
+    assert.equal(state?.outbox, undefined);
+    assert.equal(state?.lastRelayedEventId, 'reply');
+    assert.equal(messages.length, recoveryNoticeQueued ? 0 : 1);
+    if (!recoveryNoticeQueued) assert.match(messages[0], /A reply may have been interrupted/);
+  });
+}
+
 for (const historyGone of [false, true]) {
   test(`recovers an uncertain input when the old session history is ${historyGone ? 'unavailable' : 'missing its delivery reference'}`, async () => {
     const storage = inMemoryStorage();

@@ -45,7 +45,14 @@ type State = {
   lastInputEventId?: string;
   cursor?: { time: string; ids: string[] };
   lastRelayedEventId?: string;
-  outbox?: { eventId?: string; chunks: string[]; position: number; sending?: boolean; failures?: number };
+  outbox?: {
+    eventId?: string;
+    chunks: string[];
+    position: number;
+    sending?: boolean;
+    failures?: number;
+    recoveryNoticeQueued?: boolean;
+  };
 };
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -532,6 +539,12 @@ export class Bridge {
       outbox.sending = false;
       outbox.position++;
       outbox.failures = 0;
+      if (!outbox.recoveryNoticeQueued) {
+        outbox.chunks.push(
+          'A reply may have been interrupted. If something is missing, ask me again. For checkout, ask me to check the order status before trying again.',
+        );
+        outbox.recoveryNoticeQueued = true;
+      }
       await this.record('WhatsApp reply delivery unknown after restart. That chunk was not replayed.');
     }
     if (outbox.position >= outbox.chunks.length) {
