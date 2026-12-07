@@ -7,9 +7,21 @@ export type InboxItem = { message: InboundMessage; phase: Phase; reply?: string 
 export type PollState = {
   agent?: string;
   offset?: number;
+  startedAt?: number;
   inbox: InboxItem[];
   history: Record<string, ModelMessage[][]>;
 };
+
+export function enqueueBatch(state: PollState, batch: { agent: string; offset: number; messages: InboundMessage[] }) {
+  if (state.agent && state.agent !== batch.agent) {
+    throw new Error('This data directory belongs to a different WhatsApp agent.');
+  }
+  state.agent = batch.agent;
+  state.offset = batch.offset;
+  state.inbox = batch.messages.filter(message => message.type !== 'reaction' &&
+    (state.startedAt === undefined || Number(message.timestamp) >= state.startedAt))
+    .map(message => ({ message, phase: 'new' }));
+}
 type Reply = { text: string; messages?: ModelMessage[] };
 
 export async function processNext(

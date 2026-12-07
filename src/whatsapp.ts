@@ -5,6 +5,7 @@ const messageSchema = z.object({
   id: z.string().min(1),
   from: z.string().startsWith('user:'),
   type: z.string(),
+  timestamp: z.string().optional(),
   text: z.object({ body: z.string() }).optional(),
 }).refine(message => message.type !== 'text' || message.text !== undefined);
 
