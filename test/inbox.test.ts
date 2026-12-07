@@ -34,3 +34,10 @@ test('an uncertain send is not replayed on restart', async () => {
   await processNext(state, save, noResponse, async () => assert.fail('Must not resend'));
   assert.equal(state.inbox.length, 0);
 });
+
+test('a rejected WhatsApp key leaves the reply available after rotation', async () => {
+  const state = withInbox('ready', 'Checkout started');
+  const unauthorized = new WhatsAppError(401, undefined, null);
+  await assert.rejects(processNext(state, save, noResponse, async () => { throw unauthorized; }), unauthorized);
+  assert.equal(state.inbox[0].phase, 'ready');
+});

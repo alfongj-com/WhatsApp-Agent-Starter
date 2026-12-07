@@ -49,6 +49,7 @@ try {
           await save();
         }
       } else {
+        await sleep(Math.max(0, nextSendAt - Date.now()), undefined, { signal });
         await processNext(state, save, async (message, history) => {
           if (!message.text?.body.trim()) {
             return { text: 'This starter handles text messages. Send me a text with what you’d like to order or check.' };
@@ -69,7 +70,6 @@ try {
             return { text: 'I couldn’t finish that request. If you were checking out, ask me to check the status before trying again.' };
           }
         }, async (message, reply) => {
-          await sleep(Math.max(0, nextSendAt - Date.now()), undefined, { signal });
           nextSendAt = Date.now() + 5200;
           await client.reply(message, reply, signal);
         });
