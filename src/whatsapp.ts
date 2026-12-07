@@ -21,12 +21,14 @@ export type InboundMessage = z.infer<typeof messageSchema>;
 
 export class WhatsAppError extends Error {
   readonly status: number;
+  readonly apiCode: number | undefined;
   readonly retryAfter: number | undefined;
   readonly canRetrySend: boolean;
 
   constructor(status: number, code: number | undefined, retryAfter: string | null) {
     super('WhatsApp HTTP ' + status);
     this.status = status;
+    this.apiCode = code;
     if (retryAfter !== null) {
       const seconds = Number(retryAfter);
       const milliseconds = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();

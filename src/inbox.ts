@@ -59,7 +59,8 @@ export async function processNext(
     try {
       await send(message, item.reply);
     } catch (error) {
-      if (error instanceof WhatsAppError && (error.canRetrySend || [401, 403].includes(error.status))) {
+      if (error instanceof WhatsAppError && (error.canRetrySend || [401, 403].includes(error.status) ||
+          (error.status === 400 && error.apiCode === 100))) {
         item.phase = 'ready';
         await save();
         throw error;
