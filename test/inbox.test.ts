@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { enqueueBatch, processNext, type InboxItem, type PollState } from '../src/inbox.ts';
+import { enqueueBatch, processNext, type InboxItem, type PollState } from '../src/vercel-ai/inbox.ts';
 import { whatsapp, WhatsAppError, WhatsAppRequestNotStarted } from '../src/whatsapp.ts';
 
 const message = { id: 'wamid.1', from: 'user:1', type: 'text', text: { body: 'Order a book' } };

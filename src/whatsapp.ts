@@ -51,7 +51,7 @@ export function whatsapp(key: string, fetcher = fetch) {
       redirect: 'error',
     });
     if (response.ok) return response;
-    const payload = await response.json().catch(() => null);
+    const payload = await response.json().catch(() => null) as { error?: { code?: number } } | null;
     throw new WhatsAppError(response.status, payload?.error?.code, response.headers.get('Retry-After'));
   }
 
@@ -71,11 +71,16 @@ export function whatsapp(key: string, fetcher = fetch) {
         typing_indicator: { type: 'text' },
       });
     },
-    async reply(message: InboundMessage, text: string, signal: AbortSignal) {
-      await request('/messages', signal, {
-        messaging_product: 'whatsapp', to: message.from, type: 'text', text: { body: text },
-        context: { message_id: message.id },
-      });
+    reply(message: InboundMessage, text: string, signal: AbortSignal) {
+      return send(message.from, text, signal, message.id);
     },
+    send,
   };
+
+  async function send(to: string, text: string, signal: AbortSignal, quote?: string) {
+    await request('/messages', signal, {
+      messaging_product: 'whatsapp', to, type: 'text', text: { body: text },
+      ...(quote ? { context: { message_id: quote } } : {}),
+    });
+  }
 }
