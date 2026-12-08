@@ -1,90 +1,23 @@
-import { whatsapp, WhatsAppError, type InboundMessage } from '../whatsapp.ts';
+import { splitWhatsAppText, whatsapp, WhatsAppError } from '../whatsapp.ts';
 import { anthropicStatus, managedAgents, replyEvents } from './managed.ts';
 import { agentConfig, mentaLinkMarker, mentaSignInInstructions } from './agent-config.ts';
 import { mentaEndpoint } from '../menta-config.ts';
 import {
   mentaInvitation, mentaVaultKey, pairingCommand, pairingKey, pairingTimeout, setupOriginKey, supportsMentaSetup, type Pairing,
 } from './menta-setup.ts';
+import {
+  CYCLE_LENGTH, HANDOFF_GRACE, MAX_SUBREQUESTS, POLL_INTERVAL, referenceFor, SEND_INTERVAL, TYPING_INTERVAL,
+  type BridgeOptions, type Settings, type State, type Storage,
+} from './bridge-types.ts';
+import {
+  backoff, budgetEnded, CycleEnded, isRetryableSendError, pollRetryDelay, serviceError, StorageFailure,
+} from './bridge-errors.ts';
 
-export type Settings = {
-  WHATSAPP_API_KEY: string;
-  ANTHROPIC_API_KEY: string;
-  AGENT_ID?: string;
-  ENVIRONMENT_ID?: string;
-  VAULT_ID?: string;
-  MCP_SERVER_URL?: string;
-};
+export { splitWhatsAppText };
+export type { BridgeOptions, Settings, State, Storage };
 
-type Storage = {
-  get<T>(key: string): Promise<T | undefined>;
-  put<T>(key: string, value: T): Promise<void>;
-  getAlarm(): Promise<number | null>;
-  setAlarm(time: number): Promise<void>;
-};
-
-type State = {
-  startedAt: number;
-  offset: number;
-  lastPollTime?: number;
-  lastError?: string;
-  pollAfter?: number;
-  sendAfter?: number;
-  typingAfter?: number;
-  agent?: string;
-  recipient?: InboundMessage;
-  batch?: { offset: number; messages: InboundMessage[]; position: number };
-  handoff?: { session: string; page?: string; expiresAt?: number; finalScan?: 'ended' | 'expired' };
-  agentId?: string;
-  environmentId?: string;
-  sessionId?: string;
-  sessionMentaVault?: string;
-  sessionHasMentaInstructions?: boolean;
-  sessionEnded?: boolean;
-  running?: boolean;
-  lastHandoffAt?: number;
-  lastInputEventId?: string;
-  cursor?: { time: string; ids: string[] };
-  lastRelayedEventId?: string;
-  outbox?: {
-    eventId?: string;
-    quoteMessageId?: string;
-    chunks: string[];
-    position: number;
-    sending?: boolean;
-    failures?: number;
-    recoveryNoticeQueued?: boolean;
-  };
-};
-
-const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const referenceFor = (id: string) => 'WhatsApp delivery reference: ' + id;
-const POLL_INTERVAL = 4200;
-const SEND_INTERVAL = 5200;
-const TYPING_INTERVAL = 20_000;
-const HANDOFF_GRACE = 2 * 60_000;
-const CYCLE_LENGTH = 10 * 60_000;
-const MAX_SUBREQUESTS = 44;
+const defaultSleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const pollSignal = new AbortController().signal;
-class CycleEnded extends Error {}
-class StorageFailure extends Error {}
-
-export function splitWhatsAppText(text: string) {
-  const chunks: string[] = [];
-  const limit = 4096;
-  while (text.length > limit) {
-    let end = limit;
-    const previous = text.charCodeAt(end - 1);
-    if (previous >= 0xd800 && previous <= 0xdbff) end--;
-    // Prefer whitespace near the boundary so links and words usually stay intact.
-    const window = text.slice(0, end);
-    const boundary = Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
-    if (boundary > end - 512) end = boundary + 1;
-    chunks.push(text.slice(0, end));
-    text = text.slice(end);
-  }
-  if (text) chunks.push(text);
-  return chunks;
-}
 
 export class Bridge {
   private state!: State;
@@ -94,11 +27,18 @@ export class Bridge {
   private storage: Storage;
   private settings: Settings;
   private fetcher: typeof fetch;
+  private sleep: (ms: number) => Promise<void>;
 
-  constructor(storage: Storage, settings: Settings, fetcher: typeof fetch = (input, init) => fetch(input, init)) {
+  constructor(
+    storage: Storage,
+    settings: Settings,
+    fetcher: typeof fetch = (input, init) => fetch(input, init),
+    options: BridgeOptions = {},
+  ) {
     this.storage = storage;
     this.settings = settings;
     this.fetcher = fetcher;
+    this.sleep = options.sleep ?? defaultSleep;
   }
 
   async load() {
@@ -226,12 +166,17 @@ export class Bridge {
       await this.save();
     }
     const agentId = agent ?? s.agentId!;
-    const config = agentConfig(mentaVault ? mentaEndpoint : undefined);
+    const model = this.settings.CLAUDE_MODEL?.trim() || undefined;
+    const config = agentConfig(mentaVault ? mentaEndpoint : undefined, model);
     // Unlinked sessions receive Menta's instructions but do not open an unauthenticated MCP connection.
     s.sessionId = await claude.createSession(
       automatic ? {
         type: 'agent_with_overrides', id: agentId,
+        ...(model ? { model: config.model } : {}),
         system: config.system, mcp_servers: config.mcp_servers, tools: config.tools,
+      } : model ? {
+        type: 'agent_with_overrides', id: agentId,
+        model: config.model,
       } : agentId,
       environment ?? s.environmentId!, mentaVault ?? this.settings.VAULT_ID?.trim(),
     );
@@ -270,17 +215,17 @@ export class Bridge {
             s.recipient = message;
             if (s.handoff) {
               if (s.sessionEnded && s.outbox) {
-                await pause(1000);
+                await this.sleep(1000);
                 continue;
               }
               const result = await this.reconcile(claude, reference);
               if (result === 'pending') {
-                if (!s.sessionEnded) await pause(5000);
+                if (!s.sessionEnded) await this.sleep(5000);
                 continue;
               }
               if (result !== 'accepted') uncertain = result;
               if (uncertain && s.outbox) {
-                await pause(1000);
+                await this.sleep(1000);
                 continue;
               }
             } else {
@@ -339,13 +284,13 @@ export class Bridge {
           }
           failures++;
           await this.record(serviceError(s.handoff ? 'Unconfirmed Managed Agents input' : 'Managed Agents input', error));
-          await pause(backoff(failures));
+          await this.sleep(backoff(failures));
         }
         continue;
       }
 
       if (Date.now() < (s.pollAfter ?? 0)) {
-        await pause(Math.min(1000, s.pollAfter! - Date.now()));
+        await this.sleep(Math.min(1000, s.pollAfter! - Date.now()));
         continue;
       }
       s.lastPollTime = Date.now();
@@ -375,9 +320,7 @@ export class Bridge {
         if (error instanceof StorageFailure) throw error;
         if (budgetEnded(error)) return;
         failures++;
-        const retryAfter = error instanceof WhatsAppError
-          ? Math.max(error.retryAfter ?? 0, error.status === 409 ? 30_000 : 0) : 42_000;
-        s.pollAfter = Date.now() + Math.max(backoff(failures), retryAfter);
+        s.pollAfter = Date.now() + pollRetryDelay(error, failures);
         await this.record(serviceError('WhatsApp polls', error));
       }
     }
@@ -439,7 +382,7 @@ export class Bridge {
         continue;
       }
       if (Date.now() < this.wakeEventsAt) {
-        await pause(1000);
+        await this.sleep(1000);
         continue;
       }
       let pageToken: string | undefined;
@@ -557,7 +500,7 @@ export class Bridge {
       return;
     }
     if (Date.now() < (s.sendAfter ?? 0)) {
-      await pause(Math.min(1000, s.sendAfter! - Date.now()));
+      await this.sleep(Math.min(1000, s.sendAfter! - Date.now()));
       return;
     }
     outbox.sending = true;
@@ -579,8 +522,7 @@ export class Bridge {
         await this.saveSendOutcome();
         return;
       }
-      if (error instanceof WhatsAppError && (error.canRetrySend || error.status === 401 ||
-          (error.status === 400 && error.apiCode === 100))) {
+      if (isRetryableSendError(error)) {
         outbox.failures = (outbox.failures ?? 0) + 1;
         s.sendAfter = Date.now() + Math.max(backoff(outbox.failures), SEND_INTERVAL, error.retryAfter ?? 0);
       } else {
@@ -596,18 +538,4 @@ export class Bridge {
     this.state.outbox!.sending = false;
     await this.save();
   }
-}
-
-function backoff(failures: number) {
-  return Math.min(5000 * 2 ** Math.min(failures - 1, 4), 60_000);
-}
-
-function serviceError(operation: string, error: unknown) {
-  const status = error instanceof WhatsAppError ? error.status : anthropicStatus(error);
-  return operation + ': ' + (status ? 'HTTP ' + status : 'request failed');
-}
-
-function budgetEnded(error: unknown) {
-  // Anthropic wraps a fetch rejection in APIConnectionError.
-  return error instanceof CycleEnded || (error instanceof Error && error.cause instanceof CycleEnded);
 }

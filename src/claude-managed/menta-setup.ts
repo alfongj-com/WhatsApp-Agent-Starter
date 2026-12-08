@@ -136,7 +136,10 @@ export class MentaSetup {
       }
       if (request.method === 'GET' && url.pathname === callbackPath) return await this.finish(code, url);
       return new Response('Not found', { status: 404 });
-    } catch {
+    } catch (error) {
+      const rawName = error instanceof Error ? error.name : typeof error;
+      const safeName = /^[A-Za-z0-9_.-]{1,64}$/.test(rawName) ? rawName : 'Error';
+      console.warn('Menta setup failed:', safeName);
       return page('Could not connect Menta', '<p><a href="/">Start setup again</a> to retry.</p>', 502, '');
     } finally {
       this.busy = false;

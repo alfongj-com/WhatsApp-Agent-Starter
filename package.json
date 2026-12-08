@@ -11,7 +11,9 @@
     "setup": "node --env-file-if-exists=.env src/vercel-ai/setup.ts",
     "poll": "node --env-file-if-exists=.env src/vercel-ai/poll.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
-    "test": "node --test"
+    "check:worker": "wrangler deploy --dry-run",
+    "test": "node --test",
+    "verify": "npm run check && npm test"
   },
   "cloudflare": {
     "bindings": {

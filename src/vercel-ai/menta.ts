@@ -10,7 +10,7 @@ import type {
 import { readData, writeData } from './storage.ts';
 import { mentaEndpoint as endpoint, mentaIssuer, mentaResourceMetadata as resourceMetadataUrl, mentaScope as scope } from '../menta-config.ts';
 
-const mentaOrigins = new Set([new URL(endpoint).origin, mentaIssuer]);
+const mentaOrigins = new Set([new URL(endpoint).origin, new URL(mentaIssuer).origin]);
 const credentialFile = 'menta.enc';
 export const setupOrigin = 'http://127.0.0.1:4147';
 

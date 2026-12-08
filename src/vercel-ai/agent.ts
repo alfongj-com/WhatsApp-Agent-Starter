@@ -1,4 +1,5 @@
 import { ToolLoopAgent, isStepCount, type LanguageModel, type ModelMessage } from 'ai';
+import { getAiModel } from './config.ts';
 import { connectToMenta } from './menta.ts';
 
 const instructions = [
@@ -15,7 +16,7 @@ export async function respond(messages: ModelMessage[], signal: AbortSignal, mod
   const menta = await connectToMenta();
   try {
     const agent = new ToolLoopAgent({
-      model: model ?? (process.env.AI_MODEL?.trim() || 'openai/gpt-5.4-mini'),
+      model: model ?? getAiModel(),
       instructions: instructions + (menta.instructions ? '\n\nMenta workflow documentation:\n' + menta.instructions : ''),
       tools: await menta.tools(),
       stopWhen: isStepCount(12),

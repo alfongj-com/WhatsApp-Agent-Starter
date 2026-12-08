@@ -1,15 +1,16 @@
 import type { AgentCreateParams } from '@anthropic-ai/sdk/resources/beta/agents';
 import { mentaEndpoint } from '../menta-config.ts';
 
+export const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-4-6';
 export const mentaLinkMarker = '[CONNECT_MENTA]';
 export const mentaSignInInstructions = 'When the user wants to buy something, check an order, or connect Menta and the Menta tools are unavailable or require sign-in, explain that Menta sign-in is required. Put ' +
   mentaLinkMarker + ' on its own line for the bridge to replace with a secure sign-in link. Never construct the sign-in URL yourself.';
 
-export function agentConfig(mcpServerUrl?: string): AgentCreateParams {
+export function agentConfig(mcpServerUrl?: string, model?: string): AgentCreateParams {
   const serverName = mcpServerUrl === mentaEndpoint ? 'menta' : 'commerce';
   return {
     name: 'WhatsApp Shopping Assistant',
-    model: 'claude-sonnet-4-6',
+    model: model?.trim() || DEFAULT_CLAUDE_MODEL,
     system: [
       'You are a personal assistant replying in a private WhatsApp chat. Keep replies brief and readable on a phone.',
       'Each inbound message has a WhatsApp delivery reference for the bridge. Ignore the reference and never repeat it.',

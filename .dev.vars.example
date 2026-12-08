@@ -1,3 +1,34 @@
-# Save the two values as Worker secrets.
+# Secrets and optional variables for Option A: Cloudflare Workers + Claude Managed Agents (src/claude-managed/)
+# Copy this file to .dev.vars (gitignored), deploy with:
+#   npm run deploy -- --secrets-file .dev.vars
+# Then delete your local .dev.vars file.
+# For Option B (Node.js + Vercel AI SDK), use .env.example instead.
+
+# --- Required Worker secrets ---
+
+# Personal WhatsApp agent API key:
+# WhatsApp -> Settings -> Agents -> Add an agent -> Chat info -> API key
+# Docs: https://www.whatsapp.com/developer/WhatsApp-Agent-Platform-Developer-Manual.pdf
 WHATSAPP_API_KEY=
+
+# Anthropic API key for a Claude Console workspace with billing and Managed Agents access:
+# Keys: https://platform.claude.com/settings/keys
+# Docs: https://platform.claude.com/docs/en/managed-agents/quickstart
 ANTHROPIC_API_KEY=
+
+# --- Optional Worker text variables (usually set in Cloudflare Settings -> Variables and Secrets) ---
+
+# Override the Claude model used when opening a new session (default: claude-sonnet-4-6)
+# CLAUDE_MODEL=claude-sonnet-4-6
+
+# Reuse an existing Claude Managed Agent instead of auto-provisioning one
+# AGENT_ID=
+
+# Reuse an existing Claude cloud environment instead of auto-provisioning one
+# ENVIRONMENT_ID=
+
+# Attach an existing Claude Vault (for custom authenticated MCP servers)
+# VAULT_ID=
+
+# Connect a custom public HTTPS Streamable HTTP MCP server instead of default Menta
+# MCP_SERVER_URL=
