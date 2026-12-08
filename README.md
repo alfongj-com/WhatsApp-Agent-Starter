@@ -1,6 +1,10 @@
 # WhatsApp Agent Starter
 
-A sample personal WhatsApp agent that can securely buy things for you and check your orders through Menta. You sign in to Menta and review any required approvals on Menta’s site.
+A sample personal WhatsApp agent. It uses Claude under the hood and it can respond to any query, do searches, and connect to external plug-ins. This sample includes [Menta](https://menta.crossmint.com/) as a plug-in to allow you to buy things with the agent.
+
+The sample runs in Cloudflare and includes support for two agent harnesses: Claude Managed Agents and Vercel EVE. 
+
+Give this README to your agent and it can walk you through setting up.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alfongj-com/WhatsApp-Agent-Starter)
 
