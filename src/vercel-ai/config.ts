@@ -35,7 +35,7 @@ export function getAiModel(env: Env = process.env): string {
 }
 
 export function getDataDirectory(env: Env = process.env): string {
-  return resolve(env.APP_DATA_DIR?.trim() || defaultDataDirectory);
+  return resolve(env.APP_DATA_DIR ?? defaultDataDirectory);
 }
 
 export function getStorageKey(env: Env = process.env): Buffer {

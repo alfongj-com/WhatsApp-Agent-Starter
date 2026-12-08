@@ -67,9 +67,12 @@ test('APP_STORAGE_KEY validates 64-character hex strings and rejects missing or 
   assert.throws(() => getStorageKey({ APP_STORAGE_KEY: hex.slice(0, 62) }), /APP_STORAGE_KEY.*64-character hex/);
 });
 
-test('APP_DATA_DIR defaults to .data and is read lazily by storage helpers after import', async t => {
+test('APP_DATA_DIR defaults to .data when unset, preserves empty/whitespace paths, and is read lazily by storage helpers after import', async t => {
   assert.equal(getDataDirectory({}), resolve('.data'));
-  assert.equal(getDataDirectory({ APP_DATA_DIR: '   ' }), resolve('.data'));
+  assert.equal(getDataDirectory({ APP_DATA_DIR: undefined }), resolve('.data'));
+  assert.equal(getDataDirectory({ APP_DATA_DIR: '' }), resolve(''));
+  assert.equal(getDataDirectory({ APP_DATA_DIR: '   ' }), resolve('   '));
+  assert.equal(getDataDirectory({ APP_DATA_DIR: '  custom-data  ' }), resolve('  custom-data  '));
 
   const firstDir = await mkdtemp(join(tmpdir(), 'whatsapp-config-a-'));
   const secondDir = await mkdtemp(join(tmpdir(), 'whatsapp-config-b-'));
