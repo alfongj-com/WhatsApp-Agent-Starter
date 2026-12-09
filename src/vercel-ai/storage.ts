@@ -1,19 +1,17 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { getDataDirectory, getStorageKey } from './config.ts';
 
-export const dataDirectory = resolve(process.env.APP_DATA_DIR ?? '.data');
+export { getDataDirectory };
 
 export function validateStorageKey() {
-  const key = process.env.APP_STORAGE_KEY;
-  if (!key || !/^[0-9a-f]{64}$/i.test(key)) {
-    throw new Error('Set APP_STORAGE_KEY to a 64-character hex string before running setup or polling.');
-  }
-  return Buffer.from(key, 'hex');
+  return getStorageKey();
 }
 
 export async function lockWorker() {
+  const dataDirectory = getDataDirectory();
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(join(dataDirectory, 'worker.lock.db'));
   try {
@@ -27,7 +25,7 @@ export async function lockWorker() {
 
 export async function readData<T>(name: string): Promise<T | undefined> {
   try {
-    const stored = await readFile(join(dataDirectory, name));
+    const stored = await readFile(join(getDataDirectory(), name));
     const decipher = createDecipheriv('aes-256-gcm', validateStorageKey(), stored.subarray(0, 12));
     decipher.setAAD(Buffer.from(name));
     decipher.setAuthTag(stored.subarray(12, 28));
@@ -38,6 +36,7 @@ export async function readData<T>(name: string): Promise<T | undefined> {
 }
 
 export async function writeData(name: string, value: unknown) {
+  const dataDirectory = getDataDirectory();
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   const destination = join(dataDirectory, name);
   const temporary = destination + '.' + randomUUID();

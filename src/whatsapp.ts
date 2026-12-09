@@ -40,6 +40,26 @@ export class WhatsAppError extends Error {
   }
 }
 
+export const WHATSAPP_MAX_TEXT_LENGTH = 4096;
+
+export function splitWhatsAppText(text: string) {
+  const chunks: string[] = [];
+  const limit = WHATSAPP_MAX_TEXT_LENGTH;
+  while (text.length > limit) {
+    let end = limit;
+    const previous = text.charCodeAt(end - 1);
+    if (previous >= 0xd800 && previous <= 0xdbff) end--;
+    // Prefer whitespace near the boundary so links and words usually stay intact.
+    const window = text.slice(0, end);
+    const boundary = Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
+    if (boundary > end - 512) end = boundary + 1;
+    chunks.push(text.slice(0, end));
+    text = text.slice(end);
+  }
+  if (text) chunks.push(text);
+  return chunks;
+}
+
 export function whatsapp(key: string, fetcher = fetch) {
   async function request(path: string, signal: AbortSignal, body?: object) {
     if (signal.aborted) throw new WhatsAppRequestNotStarted('WhatsApp request aborted before fetch');

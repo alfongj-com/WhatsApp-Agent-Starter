@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { agentConfig } from '../src/claude-managed/agent-config.ts';
-import { Bridge, splitWhatsAppText } from '../src/claude-managed/bridge.ts';
+import { test, type TestContext } from 'node:test';
+import { agentConfig, DEFAULT_CLAUDE_MODEL } from '../src/claude-managed/agent-config.ts';
+import { Bridge, splitWhatsAppText, type Settings, type Storage } from '../src/claude-managed/bridge.ts';
 import { MentaSetup, mentaVaultKey, recordSetupOrigin, setupOriginKey } from '../src/claude-managed/menta-setup.ts';
 import { mentaEndpoint, mentaIssuer, mentaResourceMetadata, mentaScope, mentaTokenEndpoint } from '../src/menta-config.ts';
 
@@ -18,6 +18,26 @@ function inMemoryStorage() {
   };
 }
 
+function fastClock(t: TestContext, now = Date.now()) {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  return {
+    sleep: async (ms: number) => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      t.mock.timers.tick(Math.min(Math.max(1, ms), 50));
+    },
+  };
+}
+
+function createBridge(
+  t: TestContext,
+  storage: Storage,
+  bridgeSettings: Settings,
+  fetcher?: typeof fetch,
+  clock?: { sleep: (ms: number) => Promise<void> },
+) {
+  return new Bridge(storage, bridgeSettings, fetcher, clock ?? fastClock(t));
+}
+
 const settings = { WHATSAPP_API_KEY: 'whatsapp-fixture', ANTHROPIC_API_KEY: 'anthropic-fixture' };
 
 test('splits long WhatsApp replies without dropping text or splitting an emoji', () => {
@@ -31,8 +51,57 @@ test('splits long WhatsApp replies without dropping text or splitting an emoji',
 
 test('provisions a text assistant when no MCP server is configured', () => {
   const config = agentConfig();
+  assert.equal(config.model, DEFAULT_CLAUDE_MODEL);
   assert.deepEqual(config.mcp_servers, []);
   assert.deepEqual(config.tools, []);
+
+  const customModel = agentConfig(undefined, ' claude-opus-4-6 ');
+  assert.equal(customModel.model, 'claude-opus-4-6');
+});
+
+test('wires optional CLAUDE_MODEL override into created sessions', async t => {
+  const storage = inMemoryStorage();
+  const clock = fastClock(t);
+  let sessionAgent: unknown;
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname === '/v1/agents') return Response.json({ id: 'agent_fixture' });
+    if (url.pathname === '/v1/environments') return Response.json({ id: 'env_fixture' });
+    if (url.pathname === '/v1/sessions') {
+      sessionAgent = (await request.json() as { agent: unknown }).agent;
+      return Response.json({ id: 'session_model' });
+    }
+    if (url.pathname.endsWith('/updates')) return new Response(null, { status: 204 });
+    return Response.json({ data: [], next_page: null });
+  };
+  const worker = createBridge(t, storage, { ...settings, CLAUDE_MODEL: 'claude-opus-4-6' }, fetcher, clock);
+  await worker.alarm(150);
+  assert.equal(worker.status().sessionId, 'session_model');
+  assert.equal((sessionAgent as { model?: string }).model, 'claude-opus-4-6');
+});
+
+test('logs only sanitized error type when Menta setup fails', async t => {
+  const storage = inMemoryStorage();
+  const code = '0123456789abcdef0123456789abcdef';
+  await storage.put('menta:pair', { code, expiresAt: Date.now() + 60_000 });
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  });
+  const secretToken = 'super-secret-token-value';
+  const setup = new MentaSetup(storage, settings.ANTHROPIC_API_KEY, async () => {
+    const err = new TypeError('failed with ' + secretToken);
+    throw err;
+  });
+  const res = await setup.handle(new Request('https://agent.example/menta/start', {
+    method: 'POST',
+    headers: { origin: 'https://agent.example', cookie: '__Host-menta-pair=' + code },
+  }));
+  assert.equal(res.status, 502);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0], 'Menta setup failed: TypeError');
+  assert.ok(!warnings[0].includes(secretToken));
 });
 
 test('preserves the initial message cutoff from the first poke to the first alarm', async t => {
@@ -47,7 +116,8 @@ test('preserves the initial message cutoff from the first poke to the first alar
   assert.deepEqual(await storage.get('bridge'), { offset: 0, startedAt: start });
 });
 
-test('forwards messages, relays replies, and retains the same session and cursor after restart', { timeout: 10_000 }, async () => {
+test('forwards messages, relays replies, and retains the same session and cursor after restart', { timeout: 10_000 }, async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const mcpUrl = 'https://example.com/mcp';
   const workerSettings = { ...settings, MCP_SERVER_URL: mcpUrl, VAULT_ID: 'vault_fixture' };
@@ -135,7 +205,7 @@ test('forwards messages, relays replies, and retains the same session and cursor
         assert.fail('Unexpected path ' + url.pathname);
     }
   };
-  const worker = new Bridge(storage, workerSettings, fetcher);
+  const worker = createBridge(t, storage, workerSettings, fetcher, clock);
   await worker.load();
   const alarm = worker.alarm(1400);
   await pollEntered;
@@ -148,13 +218,14 @@ test('forwards messages, relays replies, and retains the same session and cursor
   assert.equal(worker.status().sessionId, 'session_fixture');
   assert.equal((await storage.get<{ lastRelayedEventId: string }>('bridge'))?.lastRelayedEventId, 'reply');
 
-  const restarted = new Bridge(storage, workerSettings, fetcher);
+  const restarted = createBridge(t, storage, workerSettings, fetcher, clock);
   await restarted.alarm(1100);
   assert.deepEqual(calls, { polls: 1, inputs: 1, replies: 1, agents: 1, environments: 1, sessions: 1 });
   assert.equal(restarted.status().sessionId, 'session_fixture');
 });
 
-test('recognizes an uncertain input already recorded by Anthropic without resending it', async () => {
+test('recognizes an uncertain input already recorded by Anthropic without resending it', async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const time = Date.now();
   const message = { id: 'wamid.previous', type: 'text', from: 'user:1', text: { body: 'Hello' } };
@@ -164,7 +235,7 @@ test('recognizes an uncertain input already recorded by Anthropic without resend
     handoff: { session: 'session_fixture' },
   });
   let reconciliations = 0;
-  const worker = new Bridge(storage, settings, async (input, init) => {
+  const worker = createBridge(t, storage, settings, async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.origin === 'https://api.whatsapp.com' && url.pathname.endsWith('/statuses')) return Response.json({});
@@ -177,7 +248,7 @@ test('recognizes an uncertain input already recorded by Anthropic without resend
       }] });
     }
     return Response.json({ next_page: null, data: [] });
-  });
+  }, clock);
   await worker.alarm(350);
   assert.equal(reconciliations, 1);
   assert.equal(worker.status().offset, 6);
@@ -185,7 +256,8 @@ test('recognizes an uncertain input already recorded by Anthropic without resend
 });
 
 for (const accepted of [false, true]) {
-  test(`does a fresh history scan after the reconciliation deadline with an ${accepted ? 'accepted' : 'unsent'} input`, async () => {
+  test(`does a fresh history scan after the reconciliation deadline with an ${accepted ? 'accepted' : 'unsent'} input`, async t => {
+    const clock = fastClock(t);
     const storage = inMemoryStorage();
     const time = Date.now();
     await storage.put('bridge', {
@@ -200,7 +272,7 @@ for (const accepted of [false, true]) {
     const historyPages: (string | null)[] = [];
     const notices: { body: string; quotedId: string }[] = [];
     const inputs: string[] = [];
-    const worker = new Bridge(storage, settings, async (input, init) => {
+    const worker = createBridge(t, storage, settings, async (input, init) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
       if (url.pathname.endsWith('/statuses')) return Response.json({});
@@ -224,7 +296,7 @@ for (const accepted of [false, true]) {
         }] : [] });
       }
       return Response.json({ next_page: null, data: [] });
-    });
+    }, clock);
     await worker.alarm(1500);
     assert.deepEqual(historyPages, [null]);
     assert.deepEqual(inputs, ['WhatsApp delivery reference: wamid.next']);
@@ -239,7 +311,8 @@ for (const accepted of [false, true]) {
 }
 
 for (const recoveryNoticeQueued of [false, true]) {
-  test(`recovers an interrupted WhatsApp ${recoveryNoticeQueued ? 'delivery notice' : 'reply'} without replaying it`, async () => {
+  test(`recovers an interrupted WhatsApp ${recoveryNoticeQueued ? 'delivery notice' : 'reply'} without replaying it`, async t => {
+    const clock = fastClock(t);
     const storage = inMemoryStorage();
     const time = Date.now();
     await storage.put('bridge', {
@@ -260,8 +333,8 @@ for (const recoveryNoticeQueued of [false, true]) {
       assert.equal(url.pathname, '/v1/sessions/session_fixture/events');
       return Response.json({ data: [], next_page: null });
     };
-    await new Bridge(storage, settings, fetcher).alarm(250);
-    await new Bridge(storage, settings, fetcher).alarm(250);
+    await createBridge(t, storage, settings, fetcher, clock).alarm(250);
+    await createBridge(t, storage, settings, fetcher, clock).alarm(250);
     const state = await storage.get<{ outbox?: unknown; lastRelayedEventId?: string }>('bridge');
     assert.equal(state?.outbox, undefined);
     assert.equal(state?.lastRelayedEventId, 'reply');
@@ -271,7 +344,8 @@ for (const recoveryNoticeQueued of [false, true]) {
 }
 
 for (const historyGone of [false, true]) {
-  test(`recovers an uncertain input when the old session history is ${historyGone ? 'unavailable' : 'missing its delivery reference'}`, async () => {
+  test(`recovers an uncertain input when the old session history is ${historyGone ? 'unavailable' : 'missing its delivery reference'}`, async t => {
+    const clock = fastClock(t);
     const storage = inMemoryStorage();
     const time = Date.now();
     await storage.put('bridge', {
@@ -302,9 +376,9 @@ for (const historyGone of [false, true]) {
       assert.ok(path.endsWith('/events'));
       return Response.json({ data: [], next_page: null });
     };
-    const worker = new Bridge(storage, settings, fetcher);
+    const worker = createBridge(t, storage, settings, fetcher, clock);
     await worker.alarm(250);
-    const restarted = new Bridge(storage, settings, fetcher);
+    const restarted = createBridge(t, storage, settings, fetcher, clock);
     await restarted.alarm(250);
     await restarted.alarm(250);
     assert.equal(notices.length, 1);
@@ -315,7 +389,8 @@ for (const historyGone of [false, true]) {
   });
 }
 
-test('rescans history after termination when an earlier read did not see the accepted input', async () => {
+test('rescans history after termination when an earlier read did not see the accepted input', async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const time = Date.now();
   const { promise: terminated, resolve: sawTermination } = Promise.withResolvers<void>();
@@ -358,8 +433,8 @@ test('rescans history after termination when an earlier read did not see the acc
       id: 'accepted', type: 'user.message', content: [{ type: 'text', text: 'WhatsApp delivery reference: wamid.accepted' }],
     }], next_page: null });
   };
-  await new Bridge(storage, settings, fetcher).alarm(1000);
-  const restarted = new Bridge(storage, settings, fetcher);
+  await createBridge(t, storage, settings, fetcher, clock).alarm(1000);
+  const restarted = createBridge(t, storage, settings, fetcher, clock);
   await restarted.alarm(250);
   await restarted.alarm(250);
   assert.deepEqual(historyPages, ['before_termination', null]);
@@ -368,7 +443,8 @@ test('rescans history after termination when an earlier read did not see the acc
   assert.equal(restarted.status().offset, 6);
 });
 
-test('relays a single notice when Claude exhausts its turn retries', async () => {
+test('relays a single notice when Claude exhausts its turn retries', async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const time = Date.now();
   await storage.put('bridge', {
@@ -398,24 +474,25 @@ test('relays a single notice when Claude exhausts its turn retries', async () =>
       },
     ], next_page: null });
   };
-  await new Bridge(storage, settings, fetcher).alarm(250);
-  await new Bridge(storage, settings, fetcher).alarm(250);
+  await createBridge(t, storage, settings, fetcher, clock).alarm(250);
+  await createBridge(t, storage, settings, fetcher, clock).alarm(250);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /finish processing one or more recent messages/);
   assert.equal((await storage.get<{ lastRelayedEventId?: string }>('bridge'))?.lastRelayedEventId, 'exhausted');
 });
 
-test('persists a cooldown on WhatsApp poll replacement without advancing the offset', async () => {
+test('persists a cooldown on WhatsApp poll replacement without advancing the offset', async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   await storage.put('bridge', { startedAt: Date.now(), sessionId: 'session_fixture', offset: 11 });
   let polls = 0;
-  const worker = new Bridge(storage, settings, async input => {
+  const worker = createBridge(t, storage, settings, async input => {
     if (String(input).startsWith('https://api.whatsapp.com')) {
       polls++;
       return Response.json({}, { status: 409 });
     }
     return Response.json({ data: [] });
-  });
+  }, clock);
   const start = Date.now();
   await worker.alarm(200);
   const state = await storage.get<{ pollAfter: number }>('bridge');
@@ -425,7 +502,8 @@ test('persists a cooldown on WhatsApp poll replacement without advancing the off
   assert.ok(state && state.pollAfter >= start + 30_000);
 });
 
-test('replaces a terminated session and keeps the WhatsApp cursor', async () => {
+test('replaces a terminated session and keeps the WhatsApp cursor', async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const time = Date.now();
   await storage.put('bridge', {
@@ -433,7 +511,7 @@ test('replaces a terminated session and keeps the WhatsApp cursor', async () => 
     agentId: 'agent_fixture', environmentId: 'env_fixture',
   });
   let sessionsCreated = 0;
-  const worker = new Bridge(storage, settings, async (input, init) => {
+  const worker = createBridge(t, storage, settings, async (input, init) => {
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
     if (path.endsWith('/session_old/events')) {
@@ -447,7 +525,7 @@ test('replaces a terminated session and keeps the WhatsApp cursor', async () => 
     }
     assert.equal(path, '/v1/sessions/session_new/events');
     return Response.json({ data: [] });
-  });
+  }, clock);
   await worker.alarm(250);
   await worker.alarm(250);
   assert.equal(sessionsCreated, 1);
@@ -455,7 +533,8 @@ test('replaces a terminated session and keeps the WhatsApp cursor', async () => 
   assert.equal(worker.status().offset, 48);
 });
 
-test('links Menta from a chat reply and waits for the latest input before switching sessions', { timeout: 10_000 }, async () => {
+test('links Menta from a chat reply and waits for the latest input before switching sessions', { timeout: 10_000 }, async t => {
+  const clock = fastClock(t);
   const storage = inMemoryStorage();
   const origin = 'https://agent.example';
   const callback = origin + '/menta/callback';
@@ -580,7 +659,7 @@ test('links Menta from a chat reply and waits for the latest input before switch
         assert.fail('Unexpected request ' + url.pathname);
     }
   };
-  await new Bridge(storage, settings, fetcher).alarm(150);
+  await createBridge(t, storage, settings, fetcher, clock).alarm(150);
   assert.ok(invite);
   const setup = new MentaSetup(storage, settings.ANTHROPIC_API_KEY, fetcher);
   const landing = await setup.handle(new Request(invite));
@@ -607,7 +686,7 @@ test('links Menta from a chat reply and waits for the latest input before switch
   assert.equal(await storage.get(mentaVaultKey), 'vlt_fixture');
   const stored = await storage.get<Record<string, unknown>>('bridge');
   await storage.put('bridge', { ...stored, sendAfter: 0 });
-  const bridge = new Bridge(storage, settings, fetcher);
+  const bridge = createBridge(t, storage, settings, fetcher, clock);
   await bridge.alarm(150);
   assert.equal(bridge.status().sessionId, 'session_old');
   inputState = 'starting';
@@ -618,6 +697,6 @@ test('links Menta from a chat reply and waits for the latest input before switch
   await bridge.alarm(150);
   assert.equal(bridge.status().sessionId, 'session_new');
   assert.equal(bridge.status().offset, 42);
-  await new Bridge(storage, settings, fetcher).alarm(150);
+  await createBridge(t, storage, settings, fetcher, clock).alarm(150);
   assert.equal(sessions, 1, 'redeploy does not replace the new session again');
 });
